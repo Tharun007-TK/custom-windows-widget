@@ -773,18 +773,21 @@ impl SettingsApp {
                     let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 80.0), egui::Sense::click());
                     ui.painter().rect_filled(rect, 8.0, GROUP);
                     paint_art(ui.painter(), rect.shrink(8.0), &ua.art);
-                    if resp.clicked() {
-                        edit = Some(k);
-                    }
-                    if resp.hovered() {
+                    // The × is registered every frame (after the card, so it's on top);
+                    // hovering the × must not hide it, or the click would fall through
+                    // to the card and open the editor.
+                    let x = egui::Rect::from_min_size(rect.right_top() + vec2(-22.0, 4.0), vec2(18.0, 18.0));
+                    let xr = ui.interact(x, egui::Id::new(("del-art", k)), egui::Sense::click());
+                    let over_card = ui.rect_contains_pointer(rect);
+                    if over_card {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        let x = egui::Rect::from_min_size(rect.right_top() + vec2(-22.0, 4.0), vec2(18.0, 18.0));
-                        let xr = ui.interact(x, egui::Id::new(("del-art", k)), egui::Sense::click());
                         ui.painter().circle_filled(x.center(), 9.0, if xr.hovered() { RED } else { Color32::from_gray(80) });
                         ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(14.0), Color32::WHITE);
-                        if xr.on_hover_text("Delete this image").clicked() {
-                            delete = Some(k);
-                        }
+                    }
+                    if xr.on_hover_text("Delete this image").clicked() {
+                        delete = Some(k);
+                    } else if resp.on_hover_text("Click to edit").clicked() {
+                        edit = Some(k);
                     }
                     ui.add(egui::Label::new(RichText::new(&ua.art.name).small()).truncate());
                 });
