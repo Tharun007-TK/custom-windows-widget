@@ -21,7 +21,8 @@ mod winpos;
 /// Entry points:
 /// - no arguments: run the widgets (installed copy), or show Setup (downloaded exe)
 /// - `--widget`: the widget tiles (whichever exe this is)
-/// - `--settings [components|appearance|pixels|general]`: the Customize window
+/// - `--settings [components|library|appearance|pixels|general|draw] [image…]`: the Customize window
+///   (image files start pixel-art uploads)
 /// - `--setup`: the Setup window
 /// - `--install`: install silently (start at login + Start Menu) and start
 fn main() -> eframe::Result {

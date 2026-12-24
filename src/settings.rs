@@ -73,6 +73,14 @@ pub fn run(tab: Option<&str>) -> eframe::Result {
                 app.tab = Tab::PixelArt;
                 app.drawing = Some(crate::editor::Drawing::new(16, 16));
             }
+            // `--settings pixels <image>…`: start uploads for these files.
+            for f in std::env::args().skip(3).map(PathBuf::from).filter(|f| f.is_file()) {
+                app.tab = Tab::PixelArt;
+                match Import::new(&f) {
+                    Ok(i) => app.imports.push(i),
+                    Err(e) => app.status = Some((e, RED)),
+                }
+            }
             Ok(Box::new(app))
         }),
     )
@@ -142,7 +150,10 @@ fn paint_art(p: &egui::Painter, rect: egui::Rect, art: &Art) {
     if art.w == 0 || art.h == 0 {
         return;
     }
-    let cell = (rect.width() / art.w as f32).min(rect.height() / art.h as f32).floor().max(1.0);
+    // Whole screen pixels when the art is small enough, so it stays crisp; finer
+    // art (up to 96 wide) gets fractional cells so it still fills the preview.
+    let fit = (rect.width() / art.w as f32).min(rect.height() / art.h as f32);
+    let cell = if fit >= 2.0 { fit.floor() } else { fit.max(0.25) };
     let size = vec2(cell * art.w as f32, cell * art.h as f32);
     let origin = rect.center() - size / 2.0;
     for &(x, y, c) in &art.pixels {
@@ -641,6 +652,8 @@ impl SettingsApp {
                         }
                     }
                     ui.vertical(|ui| {
+                        // Wrap the option rows inside the card instead of widening the page.
+                        ui.set_max_width(ui.available_width());
                         let mut rebuild = false;
                         ui.horizontal(|ui| {
                             ui.label("Name");
@@ -650,7 +663,7 @@ impl SettingsApp {
                             ui.label("Detail");
                             rebuild |= ui.add(egui::Slider::new(&mut imp.cells, 8..=96).suffix(" px")).changed();
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             use pixelart::Orientation as O;
                             ui.label("Shape");
                             for (o, label) in [(O::Board, "Fill the board"), (O::Original, "Original"), (O::Landscape, "Landscape"), (O::Portrait, "Portrait"), (O::Square, "Square")] {
@@ -658,7 +671,7 @@ impl SettingsApp {
                             }
                         });
                         if imp.orientation != pixelart::Orientation::Original {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 use pixelart::Fit as F;
                                 ui.label("Fit");
                                 if imp.orientation != pixelart::Orientation::Square {
