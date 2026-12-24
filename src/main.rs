@@ -337,7 +337,8 @@ impl eframe::App for WidgetApp {
             // Wake for the next clock second or the next pixel-art frame, whichever is sooner.
             let ms_left = 1000 - (now.nanosecond() / 1_000_000).min(999);
             let clock = Duration::from_millis(ms_left as u64 + 5);
-            let covered = self.hwnd.is_some_and(is_covered);
+            // MACWIDGET_ALWAYS_ANIMATE keeps animating while covered (used to record the README GIF).
+            let covered = std::env::var_os("MACWIDGET_ALWAYS_ANIMATE").is_none() && self.hwnd.is_some_and(is_covered);
             if covered {
                 ctx.request_repaint_after(clock); // art time still advances; just not drawn
             } else {
