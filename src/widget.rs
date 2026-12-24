@@ -18,7 +18,7 @@ use crate::{gallery, icons, platform, settings, ui, winpos};
 pub const ROOT_TITLE: &str = "MacWidget";
 /// Quick sizes in the right-click menu (the corner grip allows anything in between).
 const SIZES: [(&str, f32); 5] = [("60%", 0.6), ("80%", 0.8), ("100%", 1.0), ("125%", 1.25), ("150%", 1.5)];
-/// Corner grip size in points.
+/// Size of the invisible resize hot-spot at each corner, in points.
 const GRIP: f32 = 16.0;
 /// How close (physical px) a dropped tile must be to snap to a neighbour.
 const SNAP_REACH: i32 = 18;
@@ -119,6 +119,39 @@ fn place_unpositioned(l: &mut Layout, ppp: f32) -> bool {
     true
 }
 
+/// A corner drag. The corner opposite the grabbed one stays put. While dragging,
+/// the window is enlarged once to the largest size and the card is drawn at the
+/// live size inside it; the window takes its final size on release. (Resizing
+/// the window on every mouse move flashed white lines.)
+#[derive(Clone, Copy)]
+struct Resize {
+    s0: f32,
+    /// The fixed corner, physical px.
+    anchor: (i32, i32),
+    /// Direction from the anchor to the grabbed corner (+1 right/down, -1 left/up).
+    dir: (i32, i32),
+    /// Cursor at the start, physical px.
+    start: (i32, i32),
+    /// Top-left of the enlarged window, physical px.
+    stage: (i32, i32),
+}
+
+impl Resize {
+    fn scale_at(&self, cursor: (i32, i32)) -> f32 {
+        let along = |c: i32, a: i32, d: i32| ((c - a) * d) as f32;
+        let kx = along(cursor.0, self.anchor.0, self.dir.0) / along(self.start.0, self.anchor.0, self.dir.0).max(1.0);
+        let ky = along(cursor.1, self.anchor.1, self.dir.1) / along(self.start.1, self.anchor.1, self.dir.1).max(1.0);
+        ((self.s0 * kx.max(ky)).clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0
+    }
+
+    /// Tile top-left (physical px) for a tile of size (w, h).
+    fn top_left(&self, w: i32, h: i32) -> (i32, i32) {
+        let x = if self.dir.0 > 0 { self.anchor.0 } else { self.anchor.0 - w };
+        let y = if self.dir.1 > 0 { self.anchor.1 } else { self.anchor.1 - h };
+        (x, y)
+    }
+}
+
 #[derive(Default)]
 struct TileRt {
     hwnd: Option<isize>,
@@ -126,8 +159,8 @@ struct TileRt {
     applied_scale: f32,
     /// The user is dragging this tile (we started an OS window drag).
     dragging: bool,
-    /// Corner-grip drag in progress: (starting scale, starting cursor x, y) in physical px.
-    resize: Option<(f32, i32, i32)>,
+    /// Corner drag in progress.
+    resize: Option<Resize>,
 }
 
 struct Shared {
@@ -285,6 +318,7 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     if rt.hwnd.is_none() {
         rt.hwnd = platform::find_window(&tile_title(id));
         if let Some(h) = rt.hwnd {
+            platform::make_transparent(h);
             if std::env::var_os("MACWIDGET_NO_PIN").is_none() {
                 platform::pin_to_desktop(h);
             }
@@ -295,7 +329,9 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     // Size in exact physical pixels through Win32: egui's size command can be
     // clamped to Windows' minimum window size while the window is being created.
     let (want_w, want_h) = px_size(tile.section, scale, ppp);
-    if let Some((l, t, r, b)) = hwnd.and_then(winpos::rect) {
+    if rt.resize.is_some() {
+        // the window stays enlarged until the corner drag ends
+    } else if let Some((l, t, r, b)) = hwnd.and_then(winpos::rect) {
         if (r - l - want_w).abs() > 1 || (b - t - want_h).abs() > 1 {
             winpos::resize(hwnd.unwrap(), want_w, want_h);
         }
@@ -351,15 +387,45 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
         g.update(now_t);
     }
 
+    // ---- corner drag in progress: follow the cursor, finish on release ---------
+    let mut live: Option<(f32, (i32, i32), (i32, i32))> = None;
+    let rt = sh.rt.get_mut(&id).unwrap();
+    if let (Some(rz), Some(h)) = (rt.resize, hwnd) {
+        let cursor = platform::cursor_pos().unwrap_or(rz.start);
+        let s = rz.scale_at(cursor);
+        let (w, hh) = px_size(tile.section, s, ppp);
+        let tl = rz.top_left(w, hh);
+        if platform::mouse_down() {
+            live = Some((s, tl, rz.stage));
+        } else {
+            rt.resize = None;
+            winpos::set_rect(h, tl.0, tl.1, w, hh);
+            rt.applied_scale = s;
+            sh.update_layout(|l| {
+                if let Some(t) = l.tile_mut(id) {
+                    t.scale = s;
+                    t.pos = Some(tl);
+                }
+            });
+        }
+    }
+    let resizing_now = live.is_some();
+    let mut start_resize: Option<((i32, i32), egui::CursorIcon)> = None;
+
     let mut menu_action = None;
-    let mut resizing = false;
     egui::CentralPanel::default().frame(egui::Frame::default()).show(ctx, |ui| {
         let full = ui.max_rect();
-        let canvas = Canvas::new(ui.painter().clone(), full.min, scale);
+        // During a corner drag the card is drawn at the live size inside the enlarged window.
+        let origin = match live {
+            Some((_, (x, y), stage)) => full.min + vec2((x - stage.0) as f32 / ppp, (y - stage.1) as f32 / ppp),
+            None => full.min,
+        };
+        let draw_scale = live.map_or(scale, |(s, _, _)| s);
+        let canvas = Canvas::new(ui.painter().clone(), origin, draw_scale);
         let card = canvas.screen_rect(ui::card_rect(tile.section));
 
         let bg = ui.interact(card, ui.id().with("bg"), egui::Sense::click_and_drag());
-        if !look.locked && bg.drag_started_by(egui::PointerButton::Primary) {
+        if !look.locked && !resizing_now && bg.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             if let Some(rt) = sh.rt.get_mut(&id) {
                 rt.dragging = true;
@@ -392,40 +458,22 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
 
         ui::draw_tile(&canvas, tile.section, &snap, now, intro_t, index, sh.galleries.get(&id), &input, &style);
 
-        // Corner grip: drag to resize this tile.
-        if !look.locked {
-            let grip = egui::Rect::from_min_max(card.max - vec2(GRIP, GRIP), card.max);
-            let g = ui.interact(grip, ui.id().with("grip"), egui::Sense::drag());
-            let hovering = ctx.pointer_hover_pos().is_some_and(|p| card.contains(p));
-            let rt = sh.rt.get_mut(&id).unwrap();
-            if g.drag_started() {
-                if let Some((x, y)) = platform::cursor_pos() {
-                    rt.resize = Some((scale, x, y));
+        // Corners: drag any of them to resize this tile (the opposite corner stays put).
+        if !look.locked && !resizing_now {
+            let corners = [
+                (card.left_top(), (-1, -1), egui::CursorIcon::ResizeNwSe),
+                (card.right_top(), (1, -1), egui::CursorIcon::ResizeNeSw),
+                (card.left_bottom(), (-1, 1), egui::CursorIcon::ResizeNeSw),
+                (card.right_bottom(), (1, 1), egui::CursorIcon::ResizeNwSe),
+            ];
+            for (k, (corner, dir, cursor)) in corners.into_iter().enumerate() {
+                let hot = egui::Rect::from_center_size(corner, vec2(GRIP, GRIP));
+                let g = ui.interact(hot, ui.id().with(("corner", k)), egui::Sense::drag());
+                if g.hovered() || g.dragged() {
+                    ctx.set_cursor_icon(cursor);
                 }
-            }
-            if let (Some((s0, x0, y0)), Some((x, y))) = (rt.resize, platform::cursor_pos()) {
-                let base = ui::window_size(tile.section) * s0 * ppp;
-                let k = ((base.x + (x - x0) as f32) / base.x).max((base.y + (y - y0) as f32) / base.y);
-                let s = ((s0 * k).clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0;
-                if let Some(t) = sh.layout.tile_mut(id) {
-                    t.scale = s;
-                }
-            }
-            let rt = sh.rt.get_mut(&id).unwrap();
-            if g.drag_stopped() && rt.resize.take().is_some() {
-                menu_action = Some(MenuAction::SetScale(sh.layout.tile(id).map_or(scale, |t| t.scale)));
-            }
-            resizing = rt.resize.is_some();
-            if hovering || resizing || g.hovered() {
-                let active = resizing || g.hovered();
-                if active {
-                    ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-                }
-                let col = egui::Color32::from_white_alpha(if active { 190 } else { 90 });
-                let p = ui.painter();
-                let c = card.max - vec2(5.0, 5.0);
-                for k in [4.0, 8.0] {
-                    p.line_segment([c - vec2(k, 0.0), c - vec2(0.0, k)], egui::Stroke::new(1.4_f32, col));
+                if g.drag_started() {
+                    start_resize = Some((dir, cursor));
                 }
             }
         }
@@ -440,6 +488,16 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     if let Some(a) = menu_action {
         apply_action(ctx, sh, id, a, now_t);
     }
+    if let (Some((dir, _)), Some(h), Some((l, t, r, b)), Some(cursor)) =
+        (start_resize, hwnd, hwnd.and_then(winpos::rect), platform::cursor_pos())
+    {
+        let anchor = (if dir.0 > 0 { l } else { r }, if dir.1 > 0 { t } else { b });
+        let (mw, mh) = px_size(tile.section, MAX_SCALE, ppp);
+        let stage = (if dir.0 > 0 { anchor.0 } else { anchor.0 - mw }, if dir.1 > 0 { anchor.1 } else { anchor.1 - mh });
+        winpos::set_rect(h, stage.0, stage.1, mw, mh);
+        sh.rt.get_mut(&id).unwrap().resize = Some(Resize { s0: scale, anchor, dir, start: cursor, stage });
+    }
+    let resizing = resizing_now || start_resize.is_some();
 
     // ---- when to draw next ---------------------------------------------------
     let intro_running = intro_t < ui::intro_length(count);
@@ -572,4 +630,33 @@ fn apply_action(ctx: &egui::Context, sh: &mut Shared, id: u32, a: MenuAction, no
         MenuAction::Quit => sh.quit = true,
     }
     ctx.request_repaint_of(ViewportId::ROOT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Resize;
+
+    #[test]
+    fn dragging_top_left_corner_keeps_bottom_right() {
+        // 200×100 tile at (100,100)-(300,200); grab top-left, anchor bottom-right.
+        let rz = Resize { s0: 1.0, anchor: (300, 200), dir: (-1, -1), start: (102, 102), stage: (0, 0) };
+        let s = rz.scale_at((2, 52)); // pulled 100 px left and 50 up
+        assert!((s - 1.5).abs() < 0.02, "{s}");
+        assert_eq!(rz.top_left(300, 150), (0, 50));
+    }
+
+    #[test]
+    fn dragging_bottom_right_shrinks_from_top_left() {
+        let rz = Resize { s0: 1.0, anchor: (100, 100), dir: (1, 1), start: (298, 198), stage: (100, 100) };
+        let s = rz.scale_at((198, 148));
+        assert!((s - 0.5).abs() < 0.02, "{s}");
+        assert_eq!(rz.top_left(100, 50), (100, 100));
+    }
+
+    #[test]
+    fn scale_is_clamped() {
+        let rz = Resize { s0: 1.0, anchor: (0, 0), dir: (1, 1), start: (100, 100), stage: (0, 0) };
+        assert_eq!(rz.scale_at((-50, -50)), super::MIN_SCALE);
+        assert_eq!(rz.scale_at((5000, 5000)), super::MAX_SCALE);
+    }
 }

@@ -56,6 +56,23 @@ pub fn pin_to_desktop(hwnd: isize) {
 #[cfg(not(windows))]
 pub fn pin_to_desktop(_hwnd: isize) {}
 
+/// Per-pixel transparency through DWM (what winit does for its first window;
+/// extra egui windows on Windows come out with a black background without it).
+#[cfg(windows)]
+pub fn make_transparent(hwnd: isize) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{DwmEnableBlurBehindWindow, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND};
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+    unsafe {
+        let region = CreateRectRgn(0, 0, -1, -1); // empty: no actual blur, just alpha
+        let bb = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: 1, hRgnBlur: region, fTransitionOnMaximized: 0 };
+        DwmEnableBlurBehindWindow(hwnd as HWND, &bb);
+        DeleteObject(region);
+    }
+}
+#[cfg(not(windows))]
+pub fn make_transparent(_hwnd: isize) {}
+
 /// True when the active window completely covers `own`, so animating it would
 /// only burn CPU for frames nobody can see.
 #[cfg(windows)]
