@@ -28,7 +28,7 @@ Silent install: `MacWidget-vX.Y.Z.exe --install`
 |---|---|
 | Clock | Time with a 60-tick edge dial; the current second is lit orange. 12- or 24-hour, light or dark face |
 | Calendar | Weekday, month and a mini month grid with today circled |
-| CPU / Memory / Disk | Ring gauges: CPU % and clock speed, RAM used/total, system drive used/total. A ring turns red above 90% |
+| CPU · Memory · Disk | One tile with three ring gauges: CPU % and clock speed, RAM used/total, system drive used/total. A ring turns red above 90% |
 | Telemetry | Download/upload rate, uptime, process count, and a 60-second CPU (green) and RAM (blue) history |
 | Thermal strip | Real CPU package temperature (°C or °F), one heat cell per logical core, and a 60-second heat timeline |
 | Pixel art | One pixel art at a time in random order, each with a random entrance and exit animation |
@@ -40,10 +40,10 @@ pixel. Right-click → **Replay animation** to see it again.
 
 ## Arrange and resize
 
-- **Move a tile:** drag it. Drop it near another tile and it snaps flush beside, above or below it,
+- **Move a tile:** drag it from anywhere inside the card. Drop it near another tile and it snaps flush beside, above or below it,
   or lines up with its edges. Positions are remembered.
-- **Resize a tile:** hover it and drag the grip in its bottom-right corner (50%–200%). Or right-click
-  → **Size**, or use the sliders in Customize.
+- **Resize a tile:** drag any of its four corners (the cursor turns into a resize arrow there); the
+  opposite corner stays put. 50%–200%. Or right-click → **Size**, or use the sliders in Customize.
 - **Add tiles:** right-click → **Add component**. You can add the same component more than once,
   e.g. a second pixel-art tile or a big clock somewhere else.
 - **Hide a tile:** right-click → **Hide …** (bring it back in Customize).
