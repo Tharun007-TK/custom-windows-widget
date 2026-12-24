@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 pub enum Section {
     Clock,
     Calendar,
+    /// CPU, memory and disk rings in one card.
+    Usage,
+    /// Separate CPU / memory / disk tiles from early 1.0 builds; merged into `Usage` on load.
     Cpu,
     Memory,
     Disk,
@@ -23,12 +26,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 6] = [
         Section::Clock,
         Section::Calendar,
-        Section::Cpu,
-        Section::Memory,
-        Section::Disk,
+        Section::Usage,
         Section::Telemetry,
         Section::Thermal,
         Section::PixelArt,
@@ -38,6 +39,7 @@ impl Section {
         match self {
             Section::Clock => "Clock",
             Section::Calendar => "Calendar",
+            Section::Usage => "CPU · Memory · Disk",
             Section::Cpu => "CPU",
             Section::Memory => "Memory",
             Section::Disk => "Disk",
@@ -143,8 +145,20 @@ impl Layout {
         self.tiles.iter_mut().find(|t| t.id == id)
     }
 
-    /// Repairs hand-edited files: unique ids, values in range.
+    /// Repairs hand-edited files: unique ids, values in range. Separate CPU /
+    /// memory / disk tiles become one combined tile where the first one was.
     pub fn normalize(&mut self) {
+        let old = |s: Section| matches!(s, Section::Cpu | Section::Memory | Section::Disk);
+        if let Some(first) = self.tiles.iter().position(|t| old(t.section)) {
+            let visible = self.tiles.iter().any(|t| old(t.section) && t.visible);
+            self.tiles[first].section = Section::Usage;
+            self.tiles[first].visible = visible;
+            let mut i = 0;
+            self.tiles.retain(|t| {
+                i += 1;
+                i - 1 == first || !old(t.section)
+            });
+        }
         let mut seen = Vec::new();
         let mut next = self.next_id();
         for t in &mut self.tiles {
@@ -215,4 +229,25 @@ pub fn save(l: &Layout) -> std::io::Result<()> {
     let tmp = data_dir().join("layout.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(l)?)?;
     std::fs::rename(&tmp, path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separate_gauges_merge_into_one_tile() {
+        let mut l = Layout::default();
+        l.tiles.retain(|t| t.section != Section::Usage);
+        let at = l.tiles.len();
+        for (i, s) in [Section::Cpu, Section::Memory, Section::Disk].into_iter().enumerate() {
+            l.tiles.push(Tile { id: 50 + i as u32, section: s, visible: true, scale: 0.9, pos: Some((10 * i as i32, 0)) });
+        }
+        l.normalize();
+        let usage: Vec<&Tile> = l.tiles.iter().filter(|t| t.section == Section::Usage).collect();
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].pos, Some((0, 0)));
+        assert_eq!(l.tiles[at].section, Section::Usage);
+        assert!(!l.tiles.iter().any(|t| matches!(t.section, Section::Cpu | Section::Memory | Section::Disk)));
+    }
 }

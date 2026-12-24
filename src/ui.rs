@@ -32,6 +32,7 @@ pub fn card_size(s: Section) -> Vec2 {
     const FULL: f32 = 356.0;
     match s {
         Section::Clock | Section::Calendar => vec2((FULL - GAP) / 2.0, 164.0),
+        Section::Usage => vec2(FULL, 130.0),
         Section::Cpu | Section::Memory | Section::Disk => vec2((FULL - GAP * 2.0) / 3.0, 130.0),
         Section::Telemetry => vec2(FULL, 128.0),
         Section::Thermal => vec2(FULL, 92.0),
@@ -214,6 +215,7 @@ pub fn draw_tile(
     match section {
         Section::Clock => clock_card(p, r, now, st, style),
         Section::Calendar => calendar_card(p, r, now, st, style),
+        Section::Usage => usage_card(p, r, s, st, style),
         Section::Cpu => {
             let ghz = if s.cpu_mhz > 0 { format!("{:.2} GHz", s.cpu_mhz as f32 / 1000.0) } else { "—".into() };
             gauge_card(p, r, st, &icons::CPU, "CPU", s.cpu / 100.0, &ghz, GREEN, s.ready, style);
@@ -377,24 +379,65 @@ fn gauge_card(
     style: &Style,
 ) {
     let Some((p, r)) = card(p, r, style.card, st) else { return };
+    gauge(&p, r, st, icon, label, frac, detail, color, ready);
+}
+
+/// One ring with its icon and captions, laid out in `r` (a gauge-sized column).
+#[allow(clippy::too_many_arguments)]
+fn gauge(p: &Painter, r: Rect, st: Stage, icon: &Icon, label: &str, frac: f32, detail: &str, color: Color32, ready: bool) {
     let frac = frac.clamp(0.0, 1.0);
     let color = if frac > 0.9 { RED } else { color };
     let c = pos2(r.center().x, r.top() + 56.0);
     let radius = 30.0;
     let width = 7.0_f32;
 
-    icons::draw(&p, icon, pos2(r.left() + 11.0, r.top() + 11.0), 1.4, color, dim(color, 0.55), st.icon_age);
+    icons::draw(p, icon, pos2(r.left() + 11.0, r.top() + 11.0), 1.4, color, dim(color, 0.55), st.icon_age);
 
     p.circle_stroke(c, radius, Stroke::new(width, dim(color, 0.22)));
     if ready {
         // The ring sweeps in together with the card during the intro.
-        arc(&p, c, radius, -FRAC_PI_2, frac * st.shown * TAU, Stroke::new(width, color));
+        arc(p, c, radius, -FRAC_PI_2, frac * st.shown * TAU, Stroke::new(width, color));
     }
 
     let pct = if ready { format!("{:.0}%", frac * 100.0) } else { "…".into() };
     p.text(c, Align2::CENTER_CENTER, pct, bold(16.0), TEXT);
     p.text(pos2(c.x, r.top() + 101.0), Align2::CENTER_CENTER, label, bold(10.0), TEXT_2);
     p.text(pos2(c.x, r.top() + 116.0), Align2::CENTER_CENTER, detail, regular(10.0), TEXT_3);
+}
+
+/// CPU, memory and disk rings side by side in one card, with hairline dividers.
+fn usage_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage, style: &Style) {
+    let Some((p, r)) = card(p, r, style.card, st) else { return };
+    let col_w = r.width() / 3.0;
+    let col = |i: f32| Rect::from_min_size(pos2(r.left() + col_w * i, r.top()), vec2(col_w, r.height()));
+    for i in [1.0, 2.0] {
+        let x = r.left() + col_w * i;
+        p.line_segment([pos2(x, r.top() + 18.0), pos2(x, r.bottom() - 18.0)], Stroke::new(1.0_f32, Color32::from_white_alpha(16)));
+    }
+    let ghz = if s.cpu_mhz > 0 { format!("{:.2} GHz", s.cpu_mhz as f32 / 1000.0) } else { "—".into() };
+    gauge(&p, col(0.0), st, &icons::CPU, "CPU", s.cpu / 100.0, &ghz, GREEN, s.ready);
+    gauge(
+        &p,
+        col(1.0),
+        st,
+        &icons::RAM,
+        "MEMORY",
+        s.mem_frac(),
+        &format!("{} / {}", gb(s.mem_used), gb(s.mem_total)),
+        BLUE,
+        s.ready,
+    );
+    gauge(
+        &p,
+        col(2.0),
+        st,
+        &icons::DISK,
+        &format!("DISK {}", s.disk_label),
+        s.disk_frac(),
+        &format!("{} / {}", gb(s.disk_used), gb(s.disk_total)),
+        ORANGE,
+        s.ready && s.disk_total > 0,
+    );
 }
 
 fn telemetry_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage, style: &Style) {

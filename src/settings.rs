@@ -284,7 +284,7 @@ impl SettingsApp {
     fn components_tab(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
         let (mut changed, mut arrange) = (false, false);
         heading(ui, "Components");
-        caption(ui, "Each component is its own tile on the desktop: drag it anywhere, and drag its bottom-right corner to resize it. Tiles snap together when dropped close to each other.");
+        caption(ui, "Each component is its own tile on the desktop: drag it anywhere, and drag any of its corners to resize it. Tiles snap together when dropped close to each other.");
         ui.add_space(6.0);
 
         let n = self.layout.tiles.len();

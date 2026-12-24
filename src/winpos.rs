@@ -32,6 +32,16 @@ pub fn resize(hwnd: isize, w: i32, h: i32) {
     }
 }
 
+/// Moves and resizes the window in one step (physical pixels).
+#[cfg(windows)]
+pub fn set_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    unsafe {
+        SetWindowPos(hwnd as HWND, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 /// The desktop area not covered by the taskbar: (left, top, right, bottom).
 #[cfg(windows)]
 pub fn work_area() -> (i32, i32, i32, i32) {
@@ -54,6 +64,8 @@ pub fn rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
 }
 #[cfg(not(windows))]
 pub fn place(_hwnd: isize, _x: i32, _y: i32) {}
+#[cfg(not(windows))]
+pub fn set_rect(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
 #[cfg(not(windows))]
 pub fn resize(_hwnd: isize, _w: i32, _h: i32) {}
 #[cfg(not(windows))]
