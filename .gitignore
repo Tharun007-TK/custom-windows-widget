@@ -1,0 +1,6 @@
+# Build output
+/target/
+
+# Your own pixel art stays on your PC; only the empty folder is tracked
+/pixels/*
+!/pixels/.gitkeep
