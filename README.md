@@ -33,6 +33,29 @@ Silent install: `MacWidget-vX.Y.Z.exe --install`
 | Thermal strip | Real CPU package temperature (°C or °F), one heat cell per logical core, and a 60-second heat timeline |
 | Pixel art | One pixel art at a time in random order, each with a random entrance and exit animation |
 
+### Library
+
+More components to add from Customize → **Library** (each with a live preview) or right-click →
+**Add component**:
+
+| Tile | Shows |
+|---|---|
+| Analog clock | Round face with hour, minute and an orange second hand |
+| Flip clock | Big flip-card hours and minutes that flip over each minute |
+| Calendar (day) | Tear-off page: month, today's date, weekday, day and week of the year |
+| Calendar (week) | Monday–Sunday strip with today circled and the ISO week number |
+| Coin & dice | Click to flip a coin or roll a die (switch with the chips); keeps a tally. Right-click → *Reset the tally* |
+| Photo frame | A picture of your choice filling the tile. Click the empty frame, or right-click → *Change photo…* |
+| To-do list | Click *Add a task*, type, press Enter. Click a task to tick it, × to delete, scroll for more. Right-click → *Clear completed* |
+| Notes | A sticky note: click and type. Esc or click elsewhere when done |
+| GPU monitor | GPU load (busiest engine, as in Task Manager), video or shared memory, and the GPU temperature when LibreHardwareMonitor has one, else a 60-second load graph. Only offered when a GPU is found |
+
+To-dos and notes are saved a second after you stop typing.
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Library tiles: analog clock, flip clock, day page, week strip, coin toss, photo frame, to-do list, notes and GPU monitor" width="720">
+</p>
+
 When it opens, the tiles slide in one by one and then each tile's pixel icon builds itself pixel by
 pixel. Right-click → **Replay animation** to see it again.
 
@@ -60,6 +83,7 @@ Right-click any tile → **Customize…**, or start **Mac Widget** from the Star
 
 ![Customize window: component list with visibility, size, order and remove controls](docs/screenshots/customize.png)
 
+- **Library:** pre-made components with live previews and **Add to desktop**.
 - **Components:** show/hide, size, drag ☰ (or the arrows) to reorder, remove, add, *Arrange as bento grid*, *Set all sizes*.
 - **Appearance:** card opacity (glass look), light/dark clock face, 12/24-hour, °C/°F, opening animation,
   snapping, lock.
@@ -74,6 +98,11 @@ Changes apply to the tiles within a second.
 - **Upload images…** in Customize → Pixel art: pick PNG, JPG, GIF, BMP or WebP files. Each gets a live
   preview as pixel art. Set its name and **Detail** (8–48 pixels on the long side), choose whether to
   remove a plain background, then **Add to gallery**. Hover a thumbnail and click × to delete it.
+- **Shape:** keep the picture's own shape, or make it **Landscape**, **Portrait** or **Square**, either
+  by turning the picture or by cropping the middle. Phone photos keep the orientation they were taken in.
+- **Draw your own:** a pixel editor with pen, eraser, fill and colour picker, mirror drawing, undo,
+  an 18-colour palette plus any colour, and a grid from 4×4 to 48×48. Right-click erases. Click one of
+  your arts in the gallery to edit it again.
 - Or drop image files into the pixel art folder (*Open folder* in the same page). They appear within
   about 10 seconds. Upscaled pixel art is reduced back to its real pixel grid.
 - Every art shows once before any repeats, never the same one twice in a row.
