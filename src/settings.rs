@@ -151,20 +151,31 @@ struct Import {
     name: String,
     cells: u32,
     remove_bg: bool,
+    orientation: pixelart::Orientation,
+    fit: pixelart::Fit,
     art: Option<Art>,
 }
 
 impl Import {
     fn new(path: &std::path::Path) -> Result<Self, String> {
-        let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.to_rgba8();
+        let img = pixelart::open_oriented(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_stem().map_or("art".into(), |s| s.to_string_lossy().to_string());
-        let mut imp = Self { source: img, name, cells: 32, remove_bg: true, art: None };
+        let mut imp = Self {
+            source: img,
+            name,
+            cells: 32,
+            remove_bg: true,
+            orientation: pixelart::Orientation::Original,
+            fit: pixelart::Fit::Rotate,
+            art: None,
+        };
         imp.rebuild();
         Ok(imp)
     }
 
     fn rebuild(&mut self) {
-        self.art = pixelart::convert(&self.source, self.name.clone(), self.cells, self.remove_bg);
+        let img = pixelart::orient(&self.source, self.orientation, self.fit);
+        self.art = pixelart::convert(&img, self.name.clone(), self.cells, self.remove_bg);
     }
 }
 
@@ -515,6 +526,27 @@ impl SettingsApp {
                             ui.label("Detail");
                             rebuild |= ui.add(egui::Slider::new(&mut imp.cells, 8..=48).suffix(" px")).changed();
                         });
+                        ui.horizontal(|ui| {
+                            use pixelart::Orientation as O;
+                            ui.label("Shape");
+                            for (o, label) in [(O::Original, "Original"), (O::Landscape, "Landscape"), (O::Portrait, "Portrait"), (O::Square, "Square")] {
+                                rebuild |= ui.selectable_value(&mut imp.orientation, o, label).changed();
+                            }
+                        });
+                        if imp.orientation != pixelart::Orientation::Original {
+                            ui.horizontal(|ui| {
+                                use pixelart::Fit as F;
+                                ui.label("Fit");
+                                if imp.orientation != pixelart::Orientation::Square {
+                                    rebuild |= ui.selectable_value(&mut imp.fit, F::Rotate, "Turn the picture").changed();
+                                }
+                                rebuild |= ui.selectable_value(&mut imp.fit, F::Crop, "Crop the middle").changed();
+                            });
+                            if imp.orientation == pixelart::Orientation::Square && imp.fit == pixelart::Fit::Rotate {
+                                imp.fit = pixelart::Fit::Crop;
+                                rebuild = true;
+                            }
+                        }
                         rebuild |= ui.checkbox(&mut imp.remove_bg, "Remove plain background").changed();
                         if rebuild {
                             imp.rebuild();

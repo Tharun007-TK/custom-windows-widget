@@ -309,8 +309,60 @@ fn load_folder(dir: &Path) -> Vec<Art> {
 }
 
 /// Loads one image file as pixel art with the default settings.
+/// Opens an image the way photo viewers show it: phones often store a
+/// landscape photo as portrait pixels plus an EXIF "rotate when shown" tag.
+pub fn open_oriented(p: &Path) -> image::ImageResult<image::RgbaImage> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(p)?.with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img.to_rgba8())
+}
+
+/// Landscape / portrait choice for uploaded images.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Orientation {
+    /// As the picture is.
+    Original,
+    Landscape,
+    Portrait,
+    Square,
+}
+
+/// How to reach a chosen orientation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    /// Turn the picture a quarter turn when it's the wrong way round.
+    Rotate,
+    /// Keep the middle of the picture (landscape 3:2, portrait 2:3, square 1:1).
+    Crop,
+}
+
+/// Rotates or crops `img` to the chosen orientation.
+pub fn orient(img: &image::RgbaImage, o: Orientation, fit: Fit) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let ratio = match o {
+        Orientation::Original => return img.clone(),
+        Orientation::Landscape => 1.5,
+        Orientation::Portrait => 1.0 / 1.5,
+        Orientation::Square => 1.0,
+    };
+    if fit == Fit::Rotate && o != Orientation::Square {
+        let wrong = (o == Orientation::Landscape && h > w) || (o == Orientation::Portrait && w > h);
+        return if wrong { image::imageops::rotate90(img) } else { img.clone() };
+    }
+    let (cw, ch) = if (w as f32 / h as f32) > ratio {
+        (((h as f32) * ratio).round() as u32, h)
+    } else {
+        (w, ((w as f32) / ratio).round() as u32)
+    };
+    let (cw, ch) = (cw.clamp(1, w), ch.clamp(1, h));
+    image::imageops::crop_imm(img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image()
+}
+
 pub fn load_file(p: &Path) -> Option<Art> {
-    let img = image::open(p).ok()?.to_rgba8();
+    let img = open_oriented(p).ok()?;
     let name = p.file_stem()?.to_string_lossy().to_string();
     convert(&img, name, MAX_CELLS, true)
 }
@@ -398,6 +450,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn orientation_rotate_and_crop() {
+        let tall = image::RgbaImage::new(20, 40);
+        assert_eq!(orient(&tall, Orientation::Landscape, Fit::Rotate).dimensions(), (40, 20));
+        assert_eq!(orient(&tall, Orientation::Portrait, Fit::Rotate).dimensions(), (20, 40));
+        assert_eq!(orient(&tall, Orientation::Landscape, Fit::Crop).dimensions(), (20, 13));
+        assert_eq!(orient(&tall, Orientation::Square, Fit::Crop).dimensions(), (20, 20));
+        assert_eq!(orient(&tall, Orientation::Original, Fit::Crop).dimensions(), (20, 40));
+    }
+
+    #[test]
     fn upload_round_trip() {
         // A 4×4-cell picture scaled up 10×, on a plain white background.
         let mut img = image::RgbaImage::from_pixel(40, 40, image::Rgba([255, 255, 255, 255]));
@@ -417,5 +479,18 @@ mod tests {
         let back = load_file(&path).expect("reload");
         assert_eq!(back.pixels.len(), 4);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod exif_tests {
+    /// Run with MACWIDGET_EXIF_SAMPLE=<jpeg tagged "rotate 90°", stored W×H>; expects H×W.
+    #[test]
+    #[ignore]
+    fn exif_rotation_is_applied() {
+        let path = std::env::var("MACWIDGET_EXIF_SAMPLE").expect("set MACWIDGET_EXIF_SAMPLE");
+        let raw = image::open(&path).unwrap();
+        let shown = super::open_oriented(std::path::Path::new(&path)).unwrap();
+        assert_eq!(shown.dimensions(), (raw.height(), raw.width()));
     }
 }
