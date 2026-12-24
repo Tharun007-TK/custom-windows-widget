@@ -2,6 +2,7 @@
 //! UI never stalls on a slow query (process enumeration can take tens of ms).
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +15,9 @@ use sysinfo::{
 
 /// Number of one-second samples kept for the sparkline and thermal strip.
 pub const HISTORY: usize = 60;
+
+/// Set while a GPU tile is shown, so the GPU counters are only read when needed.
+pub static WANT_GPU: AtomicBool = AtomicBool::new(false);
 
 /// Temperatures mapped onto the heat scale: COOL_C is the coolest colour, HOT_C the hottest.
 const COOL_C: f32 = 30.0;
@@ -48,9 +52,45 @@ pub struct Snapshot {
     pub mem_hist: VecDeque<f32>, // 0..1
     /// 0..1 heat per second: temperature when a sensor is readable, CPU load otherwise.
     pub heat_hist: VecDeque<f32>,
+
+    pub gpu_info: Option<crate::gpu::GpuInfo>,
+    pub gpu: Option<crate::gpu::GpuSample>,
+    /// From LibreHardwareMonitor, when it has a GPU sensor.
+    pub gpu_temp: Option<f32>,
+    pub gpu_hist: VecDeque<f32>, // 0..1
 }
 
 impl Snapshot {
+    /// Plausible numbers for previews in the Customize window.
+    pub fn demo() -> Self {
+        let wave = |k: f32, base: f32, amp: f32| (0..HISTORY).map(|i| (base + amp * (i as f32 * k).sin()).clamp(0.0, 1.0)).collect::<VecDeque<f32>>();
+        let gib = 1024 * 1024 * 1024;
+        Snapshot {
+            ready: true,
+            cpu: 23.0,
+            per_core: vec![30.0, 12.0, 41.0, 18.0],
+            cpu_mhz: 2400,
+            mem_used: 9 * gib,
+            mem_total: 16 * gib,
+            disk_used: 310 * gib,
+            disk_total: 476 * gib,
+            disk_label: "C:".into(),
+            net_down: 1.4e6,
+            net_up: 2.1e5,
+            uptime_s: 3 * 3600 + 25 * 60,
+            processes: 214,
+            temp_c: Some(54.0),
+            temp_note: String::new(),
+            cpu_hist: wave(0.35, 0.25, 0.12),
+            mem_hist: wave(0.08, 0.55, 0.03),
+            heat_hist: wave(0.2, 0.4, 0.15),
+            gpu_info: Some(crate::gpu::GpuInfo { name: "Graphics card".into(), dedicated_total: 4 * gib }),
+            gpu: Some(crate::gpu::GpuSample { util: 31.0, dedicated_used: gib + gib / 2, shared_used: 0 }),
+            gpu_temp: None,
+            gpu_hist: wave(0.3, 0.3, 0.15),
+        }
+    }
+
     pub fn mem_frac(&self) -> f32 {
         ratio(self.mem_used, self.mem_total)
     }
@@ -128,6 +168,7 @@ fn sampler_loop(out: Arc<Mutex<Snapshot>>, ctx: egui::Context) {
     let (mut last_rx, mut last_tx) = net_totals();
     let mut last_t = Instant::now();
     let mut tick: u64 = 0;
+    let mut gpu: Option<crate::gpu::Sampler> = None;
 
     loop {
         let started = Instant::now();
@@ -158,10 +199,26 @@ fn sampler_loop(out: Arc<Mutex<Snapshot>>, ctx: egui::Context) {
             snap.processes = sys.processes().len();
         }
         if tick % 2 == 0 {
-            match temps.read() {
+            let (cpu_t, gpu_t) = temps.read();
+            match cpu_t {
                 Ok(t) => (snap.temp_c, snap.temp_note) = (Some(t), String::new()),
                 Err(note) => (snap.temp_c, snap.temp_note) = (None, note.to_string()),
             }
+            snap.gpu_temp = gpu_t;
+        }
+        if WANT_GPU.load(Ordering::Relaxed) {
+            if gpu.is_none() {
+                gpu = crate::gpu::Sampler::new();
+                snap.gpu_info = crate::gpu::detect();
+            }
+            if let Some(g) = gpu.as_mut() {
+                snap.gpu = g.sample().or(snap.gpu);
+                if let Some(s) = snap.gpu {
+                    push(&mut snap.gpu_hist, s.util / 100.0);
+                }
+            }
+        } else if gpu.is_some() {
+            gpu = None; // release the counters while no GPU tile is shown
         }
         if tick % 15 == 0 {
             (snap.disk_used, snap.disk_total, snap.disk_label) = disk_usage();

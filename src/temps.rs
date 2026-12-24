@@ -22,13 +22,20 @@ impl TempSource {
         Self
     }
 
-    /// CPU package temperature in °C, or a short note for the UI explaining why not.
-    pub fn read(&mut self) -> Result<f32, &'static str> {
-        let body = fetch().map_err(|_| "start LibreHardwareMonitor")?;
-        let root: Value = serde_json::from_str(&body).map_err(|_| "unreadable sensor data")?;
-        let mut temps = Vec::new();
-        collect_cpu_temps(&root, &mut temps);
-        pick(&temps).ok_or("no CPU sensor")
+    /// CPU package temperature in °C (or a short note for the UI explaining why
+    /// not), and the GPU temperature when LHM has one.
+    pub fn read(&mut self) -> (Result<f32, &'static str>, Option<f32>) {
+        let Ok(body) = fetch() else { return (Err("start LibreHardwareMonitor"), None) };
+        let Ok(root) = serde_json::from_str::<Value>(&body) else { return (Err("unreadable sensor data"), None) };
+        let mut cpu = Vec::new();
+        let mut gpu = Vec::new();
+        collect_temps(&root, &mut cpu, &mut gpu);
+        let gpu_temp = gpu
+            .iter()
+            .find(|(n, _)| n == "GPU Core")
+            .map(|(_, v)| *v)
+            .or_else(|| gpu.iter().map(|(_, v)| *v).reduce(f32::max));
+        (pick(&cpu).ok_or("no CPU sensor"), gpu_temp)
     }
 }
 
@@ -51,8 +58,8 @@ fn fetch() -> std::io::Result<String> {
     Ok(body.to_string())
 }
 
-/// Walks LHM's sensor tree collecting (name, °C) for CPU temperature sensors.
-fn collect_cpu_temps(node: &Value, out: &mut Vec<(String, f32)>) {
+/// Walks LHM's sensor tree collecting (name, °C) for CPU and GPU temperature sensors.
+fn collect_temps(node: &Value, out: &mut Vec<(String, f32)>, gpu: &mut Vec<(String, f32)>) {
     let str_of = |k: &str| node.get(k).and_then(Value::as_str).unwrap_or("");
     let id = str_of("SensorId");
     let name = str_of("Text");
@@ -64,10 +71,14 @@ fn collect_cpu_temps(node: &Value, out: &mut Vec<(String, f32)>) {
         if let Some(v) = parse_number(str_of("Value")) {
             out.push((name.to_string(), v));
         }
+    } else if str_of("Type") == "Temperature" && id.contains("gpu") {
+        if let Some(v) = parse_number(str_of("Value")) {
+            gpu.push((name.to_string(), v));
+        }
     }
     if let Some(children) = node.get("Children").and_then(Value::as_array) {
         for c in children {
-            collect_cpu_temps(c, out);
+            collect_temps(c, out, gpu);
         }
     }
 }

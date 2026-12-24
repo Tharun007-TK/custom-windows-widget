@@ -4,6 +4,7 @@
 mod canvas;
 mod config;
 mod editor;
+mod gpu;
 mod gallery;
 mod icons;
 mod install;
