@@ -159,6 +159,9 @@ struct TileRt {
     applied_scale: f32,
     /// The user is dragging this tile (we started an OS window drag).
     dragging: bool,
+    /// Keep redrawing every frame until this time, after the window changed
+    /// size, so no frame drawn for the old size stays on screen.
+    settle_until: f64,
     /// Corner drag in progress.
     resize: Option<Resize>,
 }
@@ -334,6 +337,7 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     } else if let Some((l, t, r, b)) = hwnd.and_then(winpos::rect) {
         if (r - l - want_w).abs() > 1 || (b - t - want_h).abs() > 1 {
             winpos::resize(hwnd.unwrap(), want_w, want_h);
+            rt.settle_until = now_t + 0.6;
         }
     } else if (rt.applied_scale - scale).abs() > 1e-4 {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(ui::window_size(tile.section) * scale));
@@ -389,6 +393,7 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
 
     // ---- corner drag in progress: follow the cursor, finish on release ---------
     let mut live: Option<(f32, (i32, i32), (i32, i32))> = None;
+    let mut final_scale = None;
     let rt = sh.rt.get_mut(&id).unwrap();
     if let (Some(rz), Some(h)) = (rt.resize, hwnd) {
         let cursor = platform::cursor_pos().unwrap_or(rz.start);
@@ -401,6 +406,8 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
             rt.resize = None;
             winpos::set_rect(h, tl.0, tl.1, w, hh);
             rt.applied_scale = s;
+            rt.settle_until = now_t + 0.6;
+            final_scale = Some(s);
             sh.update_layout(|l| {
                 if let Some(t) = l.tile_mut(id) {
                     t.scale = s;
@@ -420,7 +427,7 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
             Some((_, (x, y), stage)) => full.min + vec2((x - stage.0) as f32 / ppp, (y - stage.1) as f32 / ppp),
             None => full.min,
         };
-        let draw_scale = live.map_or(scale, |(s, _, _)| s);
+        let draw_scale = live.map_or(final_scale.unwrap_or(scale), |(s, _, _)| s);
         let canvas = Canvas::new(ui.painter().clone(), origin, draw_scale);
         let card = canvas.screen_rect(ui::card_rect(tile.section));
 
@@ -497,7 +504,8 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
         winpos::set_rect(h, stage.0, stage.1, mw, mh);
         sh.rt.get_mut(&id).unwrap().resize = Some(Resize { s0: scale, anchor, dir, start: cursor, stage });
     }
-    let resizing = resizing_now || start_resize.is_some();
+    let settling = sh.rt.get(&id).is_some_and(|r| now_t < r.settle_until);
+    let resizing = resizing_now || start_resize.is_some() || settling;
 
     // ---- when to draw next ---------------------------------------------------
     let intro_running = intro_t < ui::intro_length(count);
