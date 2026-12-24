@@ -98,8 +98,10 @@ Changes apply to the tiles within a second.
 - **Upload images…** in Customize → Pixel art: pick PNG, JPG, GIF, BMP or WebP files. Each gets a live
   preview as pixel art. Set its name and **Detail** (8–48 pixels on the long side), choose whether to
   remove a plain background, then **Add to gallery**. Hover a thumbnail and click × to delete it.
-- **Shape:** keep the picture's own shape, or make it **Landscape**, **Portrait** or **Square**, either
-  by turning the picture or by cropping the middle. Phone photos keep the orientation they were taken in.
+- **Shape:** **Fill the board** (the default) cuts the picture to the pixel-art tile's wide board so it
+  uses all of it. Or keep the picture's own shape, or make it **Landscape**, **Portrait** or **Square**,
+  either by turning the picture or by cropping the middle.
+- Pictures always cover the whole board; sprites with a transparent background sit in the middle. Phone photos keep the orientation they were taken in.
 - **Draw your own:** a pixel editor with pen, eraser, fill and colour picker, mirror drawing, undo,
   an 18-colour palette plus any colour, and a grid from 4×4 to 48×48. Right-click erases. Click one of
   your arts in the gallery to edit it again.
