@@ -34,6 +34,7 @@ pub fn run(tab: Option<&str>) -> eframe::Result {
         platform::focus_window(h);
         return Ok(());
     }
+    let tab_name = tab.map(str::to_string);
     let tab = match tab {
         Some("appearance") => Tab::Appearance,
         Some("pixels") => Tab::PixelArt,
@@ -57,6 +58,10 @@ pub fn run(tab: Option<&str>) -> eframe::Result {
             apply_theme(&cc.egui_ctx);
             let mut app = SettingsApp::new();
             app.tab = tab;
+            if tab_name.as_deref() == Some("draw") {
+                app.tab = Tab::PixelArt;
+                app.drawing = Some(crate::editor::Drawing::new(16, 16));
+            }
             Ok(Box::new(app))
         }),
     )
@@ -198,6 +203,8 @@ struct SettingsApp {
     confirm_uninstall: bool,
     /// A slider is being dragged: don't reload under the user's hand.
     editing: bool,
+    /// Hand-drawn pixel art in progress.
+    drawing: Option<crate::editor::Drawing>,
 }
 
 impl SettingsApp {
@@ -215,6 +222,7 @@ impl SettingsApp {
             last_poll: 0.0,
             confirm_uninstall: false,
             editing: false,
+            drawing: None,
         };
         app.scan_arts();
         app
@@ -583,6 +591,46 @@ impl SettingsApp {
             }
         }
 
+        // ---- draw your own ----
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Draw your own").strong());
+            if self.drawing.is_none() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(primary_button("New drawing")).clicked() {
+                        self.drawing = Some(crate::editor::Drawing::new(16, 16));
+                    }
+                });
+            }
+        });
+        if self.drawing.is_none() {
+            caption(ui, "Paint pixel by pixel with a pen, eraser, fill and mirror. Click one of your arts below to edit it.");
+        }
+        let mut finished = None;
+        if let Some(d) = &mut self.drawing {
+            group(ui, |ui| {
+                finished = Some(d.ui(ui));
+            });
+        }
+        match finished {
+            Some(crate::editor::Outcome::Save) => {
+                let d = self.drawing.take().unwrap();
+                if let Some(art) = d.to_art() {
+                    let result = match &d.path {
+                        Some(path) => pixelart::to_image(&art).save(path).map(|_| path.clone()).map_err(|e| e.to_string()),
+                        None => save_art(&art, &d.name),
+                    };
+                    self.status = Some(match result {
+                        Ok(_) => (format!("Saved “{}”. It will appear on the widget shortly.", d.name), GREEN),
+                        Err(e) => (format!("Couldn't save: {e}"), RED),
+                    });
+                    self.scan_arts();
+                }
+            }
+            Some(crate::editor::Outcome::Cancel) => self.drawing = None,
+            _ => {}
+        }
+
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Your pixel art ({})", self.user_arts.len())).strong());
@@ -601,14 +649,19 @@ impl SettingsApp {
             caption(ui, "None yet. Upload images above, or drop PNG/GIF/JPG files into the folder.");
         }
         let mut delete = None;
+        let mut edit = None;
         ui.horizontal_wrapped(|ui| {
             for (k, ua) in self.user_arts.iter().enumerate() {
                 ui.vertical(|ui| {
                     ui.set_width(96.0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 80.0), egui::Sense::hover());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 80.0), egui::Sense::click());
                     ui.painter().rect_filled(rect, 8.0, GROUP);
                     paint_art(ui.painter(), rect.shrink(8.0), &ua.art);
+                    if resp.clicked() {
+                        edit = Some(k);
+                    }
                     if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         let x = egui::Rect::from_min_size(rect.right_top() + vec2(-22.0, 4.0), vec2(18.0, 18.0));
                         let xr = ui.interact(x, egui::Id::new(("del-art", k)), egui::Sense::click());
                         ui.painter().circle_filled(x.center(), 9.0, if xr.hovered() { RED } else { Color32::from_gray(80) });
@@ -621,6 +674,10 @@ impl SettingsApp {
                 });
             }
         });
+        if let Some(k) = edit {
+            let ua = &self.user_arts[k];
+            self.drawing = Some(crate::editor::Drawing::from_art(&ua.art, ua.path.clone()));
+        }
         if let Some(k) = delete {
             let path = self.user_arts[k].path.clone();
             match std::fs::remove_file(&path) {

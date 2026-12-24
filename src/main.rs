@@ -3,6 +3,7 @@
 
 mod canvas;
 mod config;
+mod editor;
 mod gallery;
 mod icons;
 mod install;
