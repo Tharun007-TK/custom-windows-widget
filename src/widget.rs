@@ -13,7 +13,7 @@ use eframe::egui::{self, pos2, vec2, ViewportBuilder, ViewportId};
 use crate::canvas::Canvas;
 use crate::config::{self, Layout, Section, MAX_SCALE, MIN_SCALE};
 use crate::metrics::{self, Snapshot};
-use crate::{gallery, icons, platform, settings, ui, winpos};
+use crate::{gallery, icons, library, platform, settings, ui, winpos};
 
 pub const ROOT_TITLE: &str = "MacWidget";
 /// Quick sizes in the right-click menu (the corner grip allows anything in between).
@@ -172,6 +172,10 @@ struct Shared {
     snap: Arc<Mutex<Snapshot>>,
     galleries: HashMap<u32, gallery::Gallery>,
     rt: HashMap<u32, TileRt>,
+    lib: HashMap<u32, library::LibState>,
+    /// Typed text / ticked to-dos not yet written to disk (saved after a pause).
+    pending_data: HashMap<u32, config::TileData>,
+    data_save_at: f64,
     intro_started: f64,
     quit: bool,
 }
@@ -186,6 +190,21 @@ impl Shared {
             self.mtime = config::modified();
         }
         self.layout = disk;
+    }
+
+    /// Writes typed text and ticked to-dos to disk.
+    fn flush_data(&mut self) {
+        if self.pending_data.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_data);
+        self.update_layout(|l| {
+            for (id, d) in &pending {
+                if let Some(t) = l.tile_mut(*id) {
+                    t.data = d.clone();
+                }
+            }
+        });
     }
 
     fn resizing(&self) -> bool {
@@ -208,6 +227,9 @@ impl Host {
             snap: metrics::spawn_sampler(cc.egui_ctx.clone()),
             galleries: HashMap::new(),
             rt: HashMap::new(),
+            lib: HashMap::new(),
+            pending_data: HashMap::new(),
+            data_save_at: 0.0,
             intro_started: if layout.look.intro { now } else { -1.0e6 },
             layout,
             quit: false,
@@ -239,9 +261,18 @@ impl eframe::App for Host {
         let m = config::modified();
         if m != sh.mtime && !sh.resizing() {
             sh.mtime = m;
-            if let Some(l) = config::load() {
+            if let Some(mut l) = config::load() {
+                for (id, d) in &sh.pending_data {
+                    if let Some(t) = l.tile_mut(*id) {
+                        t.data = d.clone();
+                    }
+                }
                 sh.layout = l;
             }
+        }
+        let now = ctx.input(|i| i.time);
+        if !sh.pending_data.is_empty() && now >= sh.data_save_at {
+            sh.flush_data();
         }
         let mut l = sh.layout.clone();
         if place_unpositioned(&mut l, ppp) {
@@ -257,7 +288,6 @@ impl eframe::App for Host {
             });
         }
 
-        let now = ctx.input(|i| i.time);
         let visible: Vec<config::Tile> = sh.layout.tiles.iter().filter(|t| t.visible).cloned().collect();
         let look = sh.layout.look.clone();
         for t in &visible {
@@ -270,6 +300,9 @@ impl eframe::App for Host {
         }
         let ids: Vec<u32> = visible.iter().map(|t| t.id).collect();
         sh.rt.retain(|id, _| ids.contains(id));
+        sh.lib.retain(|id, _| ids.contains(id));
+        let gpu_shown = visible.iter().any(|t| t.section == Section::Gpu);
+        metrics::WANT_GPU.store(gpu_shown, std::sync::atomic::Ordering::Relaxed);
         drop(sh);
 
         for (index, t) in visible.iter().enumerate() {
@@ -293,8 +326,19 @@ impl eframe::App for Host {
                 tile_pass(ctx, &shared, id, index, count);
             });
         }
-        ctx.request_repaint_after(Duration::from_millis(700));
+        let wait = if sh_pending(&self.shared) { 300 } else { 700 };
+        ctx.request_repaint_after(Duration::from_millis(wait));
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Ok(mut sh) = self.shared.lock() {
+            sh.flush_data();
+        }
+    }
+}
+
+fn sh_pending(shared: &Arc<Mutex<Shared>>) -> bool {
+    shared.lock().is_ok_and(|s| !s.pending_data.is_empty())
 }
 
 /// One frame of one tile.
@@ -420,6 +464,7 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     let mut start_resize: Option<((i32, i32), egui::CursorIcon)> = None;
 
     let mut menu_action = None;
+    let (mut typing, mut lib_repaint, mut pick_photo) = (false, None, false);
     egui::CentralPanel::default().frame(egui::Frame::default()).show(ctx, |ui| {
         let full = ui.max_rect();
         // During a corner drag the card is drawn at the live size inside the enlarged window.
@@ -464,6 +509,32 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
         }
 
         ui::draw_tile(&canvas, tile.section, &snap, now, intro_t, index, sh.galleries.get(&id), &input, &style);
+        if library::handles(tile.section) {
+            let frame = library::Frame {
+                canvas: &canvas,
+                section: tile.section,
+                id,
+                snap: &snap,
+                now,
+                t: now_t,
+                stage: ui::Stage::new(intro_t, index),
+                style: &style,
+                preview: resizing_now,
+            };
+            let mut data = sh.pending_data.get(&id).cloned().unwrap_or_else(|| tile.data.clone());
+            let st = sh.lib.entry(id).or_default();
+            let out = library::tile(ui, &frame, &mut data, st);
+            typing = st.focused;
+            lib_repaint = out.repaint;
+            pick_photo = out.pick_photo;
+            if out.changed {
+                if let Some(t) = sh.layout.tile_mut(id) {
+                    t.data = data.clone();
+                }
+                sh.pending_data.insert(id, data);
+                sh.data_save_at = now_t + 1.0;
+            }
+        }
 
         // Corners: drag any of them to resize this tile (the opposite corner stays put).
         if !look.locked && !resizing_now {
@@ -493,7 +564,11 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     });
 
     if let Some(a) = menu_action {
+        pick_photo |= matches!(a, MenuAction::ChoosePhoto);
         apply_action(ctx, sh, id, a, now_t);
+    }
+    if pick_photo {
+        choose_photo(ctx, shared, id);
     }
     if let (Some((dir, _)), Some(h), Some((l, t, r, b)), Some(cursor)) =
         (start_resize, hwnd, hwnd.and_then(winpos::rect), platform::cursor_pos())
@@ -515,6 +590,11 @@ fn tile_pass(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32, index: u
     }
     if watching {
         ctx.request_repaint_after(Duration::from_millis(60));
+        return;
+    }
+    if let Some(secs) = lib_repaint {
+        let _ = typing;
+        ctx.request_repaint_after(Duration::from_secs_f64(secs.max(0.0)));
         return;
     }
     let ms_left = 1000 - (now.nanosecond() / 1_000_000).min(999);
@@ -541,6 +621,10 @@ fn sh_others(rt: &HashMap<u32, TileRt>, me: u32) -> Vec<(i32, i32, i32, i32)> {
 
 enum MenuAction {
     Customize,
+    Library,
+    ChoosePhoto,
+    ResetTally,
+    ClearDone,
     Add(Section),
     SetScale(f32),
     Hide,
@@ -560,15 +644,32 @@ fn tile_menu(ui: &mut egui::Ui, tile: &config::Tile, look: &config::Look, out: &
         pick(ui, MenuAction::Customize);
     }
     ui.menu_button("Add component", |ui| {
-        for s in Section::ALL {
-            if ui.button(s.label()).clicked() {
-                pick(ui, MenuAction::Add(s));
-            }
+        for (group, sections) in Section::LIBRARY {
+            ui.menu_button(group, |ui| {
+                for &s in sections.iter().filter(|s| s.available()) {
+                    if ui.button(s.label()).clicked() {
+                        pick(ui, MenuAction::Add(s));
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if ui.button("Browse the library…").clicked() {
+            pick(ui, MenuAction::Library);
         }
     });
     ui.separator();
     if tile.section == Section::PixelArt && ui.button("Next pixel art").clicked() {
         pick(ui, MenuAction::NextArt);
+    }
+    if tile.section == Section::Photo && ui.button("Change photo…").clicked() {
+        pick(ui, MenuAction::ChoosePhoto);
+    }
+    if tile.section == Section::Toss && ui.button("Reset the tally").clicked() {
+        pick(ui, MenuAction::ResetTally);
+    }
+    if tile.section == Section::Todo && tile.data.todos.iter().any(|t| t.done) && ui.button("Clear completed").clicked() {
+        pick(ui, MenuAction::ClearDone);
     }
     ui.menu_button(format!("Size ({:.0}%)", tile.scale * 100.0), |ui| {
         for (label, s) in SIZES {
@@ -600,6 +701,22 @@ fn tile_menu(ui: &mut egui::Ui, tile: &config::Tile, look: &config::Look, out: &
 fn apply_action(ctx: &egui::Context, sh: &mut Shared, id: u32, a: MenuAction, now: f64) {
     match a {
         MenuAction::Customize => settings::open(),
+        MenuAction::Library => settings::open_tab("library"),
+        MenuAction::ChoosePhoto => {} // handled by the caller (needs the shared handle)
+        MenuAction::ResetTally => {
+            if let Some(st) = sh.lib.get_mut(&id) {
+                st.reset_tally();
+            }
+        }
+        MenuAction::ClearDone => {
+            let mut data = sh.pending_data.get(&id).cloned().or_else(|| sh.layout.tile(id).map(|t| t.data.clone())).unwrap_or_default();
+            data.todos.retain(|t| !t.done);
+            sh.pending_data.insert(id, data.clone());
+            if let Some(t) = sh.layout.tile_mut(id) {
+                t.data = data;
+            }
+            sh.flush_data();
+        }
         MenuAction::Add(section) => {
             let scale = sh.layout.tile(id).map_or(0.8, |t| t.scale);
             sh.update_layout(|l| {
@@ -667,4 +784,30 @@ mod tests {
         assert_eq!(rz.scale_at((-50, -50)), super::MIN_SCALE);
         assert_eq!(rz.scale_at((5000, 5000)), super::MAX_SCALE);
     }
+}
+
+/// Opens a file picker for a photo frame without blocking the widget.
+fn choose_photo(ctx: &egui::Context, shared: &Arc<Mutex<Shared>>, id: u32) {
+    static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if OPEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return; // one picker at a time
+    }
+    let (shared, ctx) = (Arc::clone(shared), ctx.clone());
+    std::thread::spawn(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose a photo")
+            .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+            .pick_file();
+        OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let (Some(path), Ok(mut sh)) = (picked, shared.lock()) {
+            let path = path.to_string_lossy().into_owned();
+            sh.flush_data();
+            sh.update_layout(|l| {
+                if let Some(t) = l.tile_mut(id) {
+                    t.data.image = Some(path.clone());
+                }
+            });
+        }
+        ctx.request_repaint_of(ViewportId::from_hash_of(("tile", id)));
+    });
 }

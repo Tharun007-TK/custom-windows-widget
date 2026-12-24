@@ -29,6 +29,16 @@ pub fn open() {
     }
 }
 
+/// Opens the Customize window on a tab (or focuses it if it's already open).
+pub fn open_tab(tab: &str) {
+    match platform::find_window(TITLE) {
+        Some(h) => platform::focus_window(h),
+        None => {
+            let _ = platform::spawn_self(&["--settings", tab]);
+        }
+    }
+}
+
 pub fn run(tab: Option<&str>) -> eframe::Result {
     if let Some(h) = platform::find_window(TITLE) {
         platform::focus_window(h);
@@ -39,6 +49,7 @@ pub fn run(tab: Option<&str>) -> eframe::Result {
         Some("appearance") => Tab::Appearance,
         Some("pixels") => Tab::PixelArt,
         Some("general") => Tab::General,
+        Some("library") => Tab::Library,
         _ => Tab::Components,
     };
     let (rgba, side) = icons::app_icon_rgba(4);
@@ -145,6 +156,7 @@ fn paint_art(p: &egui::Painter, rect: egui::Rect, art: &Art) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Components,
+    Library,
     Appearance,
     PixelArt,
     General,
@@ -205,6 +217,9 @@ struct SettingsApp {
     editing: bool,
     /// Hand-drawn pixel art in progress.
     drawing: Option<crate::editor::Drawing>,
+    /// Library previews: sample stats and a pixel-art gallery.
+    preview_gallery: Option<crate::gallery::Gallery>,
+    preview_state: std::collections::HashMap<Section, crate::library::LibState>,
 }
 
 impl SettingsApp {
@@ -223,6 +238,8 @@ impl SettingsApp {
             confirm_uninstall: false,
             editing: false,
             drawing: None,
+            preview_gallery: None,
+            preview_state: Default::default(),
         };
         app.scan_arts();
         app
@@ -242,7 +259,12 @@ impl SettingsApp {
         let mut out = self.layout.clone();
         let disk = config::load();
         for t in &mut out.tiles {
-            t.pos = if arrange { None } else { disk.as_ref().and_then(|d| d.tile(t.id)).and_then(|d| d.pos) };
+            let on_disk = disk.as_ref().and_then(|d| d.tile(t.id));
+            t.pos = if arrange { None } else { on_disk.and_then(|d| d.pos) };
+            // Notes, to-dos and photos are typed into the widget: the widget owns them.
+            if let Some(d) = on_disk {
+                t.data = d.data.clone();
+            }
         }
         match config::save(&out) {
             Ok(()) => {
@@ -278,6 +300,7 @@ impl SettingsApp {
         ui.add_space(12.0);
         for (t, label) in [
             (Tab::Components, "Components"),
+            (Tab::Library, "Library"),
             (Tab::Appearance, "Appearance"),
             (Tab::PixelArt, "Pixel art"),
             (Tab::General, "General"),
@@ -297,6 +320,90 @@ impl SettingsApp {
                 let _ = platform::spawn_self(&["--widget"]);
             }
         });
+    }
+
+    /// Pre-made components with a live preview each. Returns changed.
+    fn library_tab(&mut self, ui: &mut egui::Ui, now: f64) -> bool {
+        let mut changed = false;
+        heading(ui, "Library");
+        caption(ui, "Pre-made components. Add as many as you like: each one becomes its own tile on the desktop, which you can move and resize like the others.");
+        ui.add_space(4.0);
+        let snap = crate::metrics::Snapshot::demo();
+        let gallery = self.preview_gallery.get_or_insert_with(|| crate::gallery::Gallery::new(now, widget::pixels_dir()));
+        gallery.update(now);
+        let style = crate::ui::Style::from_look(&self.layout.look);
+        let local = chrono::Local::now();
+
+        const CARD_W: f32 = 220.0;
+        const PREVIEW_H: f32 = 128.0;
+        for (group, sections) in Section::LIBRARY {
+            ui.add_space(10.0);
+            ui.label(RichText::new(group).size(14.0).strong().color(Color32::from_gray(200)));
+            ui.add_space(4.0);
+            let cols = (((ui.available_width() + 10.0) / (CARD_W + 10.0)).floor() as usize).max(1);
+            let card_w = (ui.available_width() - 10.0 * (cols - 1) as f32) / cols as f32;
+            for row in sections.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                    for &section in row {
+                        let available = section.available();
+                        egui::Frame::new().fill(GROUP).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                            ui.set_width(card_w - 20.0);
+                            ui.set_min_height(PREVIEW_H + 96.0);
+                            ui.vertical(|ui| {
+                                // Live preview, scaled to fit.
+                                let (rect, _) = ui.allocate_exact_size(vec2(card_w - 20.0, PREVIEW_H), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(40, 52, 78));
+                                let card = crate::ui::card_size(section);
+                                let k = ((rect.width() - 16.0) / card.x).min((rect.height() - 16.0) / card.y);
+                                let origin = rect.center() - crate::ui::window_size(section) * k / 2.0;
+                                let canvas = crate::canvas::Canvas::new(ui.painter().with_clip_rect(rect), origin, k);
+                                let input = crate::ui::PixelInput { now, hover: None, hover_k: 0.0, hovered: false };
+                                crate::ui::draw_tile(&canvas, section, &snap, local, 1.0e6, 0, Some(gallery), &input, &style);
+                                if crate::library::handles(section) {
+                                    let frame = crate::library::Frame {
+                                        canvas: &canvas,
+                                        section,
+                                        id: 0,
+                                        snap: &snap,
+                                        now: local,
+                                        t: now,
+                                        stage: crate::ui::Stage::new(1.0e6, 0),
+                                        style: &style,
+                                        preview: true,
+                                    };
+                                    let mut data = sample_data(section);
+                                    let st = self.preview_state.entry(section).or_default();
+                                    crate::library::tile(ui, &frame, &mut data, st);
+                                }
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(section.label()).size(14.0).strong());
+                                ui.add(egui::Label::new(RichText::new(section.description()).small().color(Color32::from_gray(150))).wrap());
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if available {
+                                        if ui.add(primary_button("Add to desktop")).clicked() {
+                                            let scale = self.layout.tiles.first().map_or(0.8, |t| t.scale);
+                                            self.layout.add(section, scale);
+                                            self.status = Some((format!("Added {} to the desktop.", section.label()), GREEN));
+                                            changed = true;
+                                        }
+                                    } else {
+                                        ui.add_enabled(false, egui::Button::new("No GPU found"));
+                                    }
+                                    let shown = self.layout.tiles.iter().filter(|t| t.section == section && t.visible).count();
+                                    if shown > 0 {
+                                        ui.label(RichText::new(format!("{shown} on desktop")).small().color(Color32::from_gray(140)));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+            }
+        }
+        changed
     }
 
     /// Returns (changed, arrange).
@@ -390,13 +497,22 @@ impl SettingsApp {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+  Add component", |ui| {
-                for s in Section::ALL {
-                    if ui.button(s.label()).clicked() {
-                        let scale = self.layout.tiles.first().map_or(0.8, |t| t.scale);
-                        self.layout.add(s, scale);
-                        changed = true;
-                        ui.close_menu();
-                    }
+                for (group, sections) in Section::LIBRARY {
+                    ui.menu_button(group, |ui| {
+                        for &s in sections.iter().filter(|s| s.available()) {
+                            if ui.button(s.label()).clicked() {
+                                let scale = self.layout.tiles.first().map_or(0.8, |t| t.scale);
+                                self.layout.add(s, scale);
+                                changed = true;
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("Browse the library…").clicked() {
+                    self.tab = Tab::Library;
+                    ui.close_menu();
                 }
             });
             if ui.button("Arrange as bento grid").on_hover_text("Lay the shown tiles out again in list order, top-right").clicked() {
@@ -813,6 +929,7 @@ impl eframe::App for SettingsApp {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let (changed, arrange) = match self.tab {
                         Tab::Components => self.components_tab(ui),
+                        Tab::Library => (self.library_tab(ui, now), false),
                         Tab::Appearance => (self.appearance_tab(ui), false),
                         Tab::PixelArt => (self.pixel_tab(ui), false),
                         Tab::General => {
@@ -826,5 +943,21 @@ impl eframe::App for SettingsApp {
                     ui.add_space(12.0);
                 });
             });
+    }
+}
+
+/// Example contents for library previews.
+fn sample_data(section: Section) -> config::TileData {
+    match section {
+        Section::Todo => config::TileData {
+            todos: vec![
+                config::Todo { text: "Water the plants".into(), done: true },
+                config::Todo { text: "Reply to emails".into(), done: false },
+                config::Todo { text: "Back up photos".into(), done: false },
+            ],
+            ..Default::default()
+        },
+        Section::Notes => config::TileData { text: "Ideas for the weekend:\n- hike the ridge trail\n- try the new ramen place".into(), ..Default::default() },
+        _ => config::TileData::default(),
     }
 }

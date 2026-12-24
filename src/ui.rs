@@ -23,7 +23,7 @@ use crate::metrics::{temp_to_heat, Snapshot, HISTORY};
 /// Two tiles whose windows touch show a 10-point gap between their cards.
 pub const PAD: f32 = 5.0;
 const GAP: f32 = 10.0;
-const RADIUS: f32 = 22.0;
+pub(crate) const RADIUS: f32 = 22.0;
 
 /// A card's design size in points (at scale 1.0).
 pub fn card_size(s: Section) -> Vec2 {
@@ -37,6 +37,12 @@ pub fn card_size(s: Section) -> Vec2 {
         Section::Telemetry => vec2(FULL, 128.0),
         Section::Thermal => vec2(FULL, 92.0),
         Section::PixelArt => vec2(FULL, 150.0),
+        Section::ClockAnalog | Section::CalendarDay | Section::Toss | Section::Photo | Section::Notes => {
+            vec2((FULL - GAP) / 2.0, 164.0)
+        }
+        Section::ClockFlip | Section::Gpu => vec2(FULL, 130.0),
+        Section::CalendarWeek => vec2(FULL, 96.0),
+        Section::Todo => vec2((FULL - GAP) / 2.0, 220.0),
     }
 }
 
@@ -91,27 +97,27 @@ pub fn intro_length(cards: usize) -> f32 {
 
 // ---- palette (Apple system colours, dark appearance) -----------------------
 
-const CARD: Color32 = Color32::from_rgb(28, 28, 30);
-const CARD_LIGHT: Color32 = Color32::from_rgb(250, 250, 250);
-const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
-const TEXT_2: Color32 = Color32::from_rgb(152, 152, 157);
-const TEXT_3: Color32 = Color32::from_rgb(99, 99, 102);
-const RED: Color32 = Color32::from_rgb(255, 69, 58);
-const ORANGE: Color32 = Color32::from_rgb(255, 159, 10);
-const YELLOW: Color32 = Color32::from_rgb(255, 214, 10);
-const GREEN: Color32 = Color32::from_rgb(48, 209, 88);
-const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
-const TEAL: Color32 = Color32::from_rgb(100, 210, 255);
+pub(crate) const CARD: Color32 = Color32::from_rgb(28, 28, 30);
+pub(crate) const CARD_LIGHT: Color32 = Color32::from_rgb(250, 250, 250);
+pub(crate) const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
+pub(crate) const TEXT_2: Color32 = Color32::from_rgb(152, 152, 157);
+pub(crate) const TEXT_3: Color32 = Color32::from_rgb(99, 99, 102);
+pub(crate) const RED: Color32 = Color32::from_rgb(255, 69, 58);
+pub(crate) const ORANGE: Color32 = Color32::from_rgb(255, 159, 10);
+pub(crate) const YELLOW: Color32 = Color32::from_rgb(255, 214, 10);
+pub(crate) const GREEN: Color32 = Color32::from_rgb(48, 209, 88);
+pub(crate) const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
+pub(crate) const TEAL: Color32 = Color32::from_rgb(100, 210, 255);
 
 // ---- fonts ------------------------------------------------------------------
 
-fn regular(size: f32) -> FontId {
+pub(crate) fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
-fn bold(size: f32) -> FontId {
+pub(crate) fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
-fn heavy(size: f32) -> FontId {
+pub(crate) fn heavy(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("heavy".into()))
 }
 
@@ -167,13 +173,13 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// One card's place in the intro: how far it has slid in (0..1), and how long
 /// its pixel icon has been building.
 #[derive(Clone, Copy)]
-struct Stage {
-    shown: f32,
-    icon_age: f32,
+pub(crate) struct Stage {
+    pub(crate) shown: f32,
+    pub(crate) icon_age: f32,
 }
 
 impl Stage {
-    fn new(t: f32, index: usize) -> Self {
+    pub(crate) fn new(t: f32, index: usize) -> Self {
         let i = index as f32;
         let k = ((t - CARD_START - CARD_STAGGER * i) / CARD_DUR).clamp(0.0, 1.0);
         Self {
@@ -251,6 +257,8 @@ pub fn draw_tile(
                 pixel_card(p, r, g, input, st, style);
             }
         }
+        // Interactive library tiles are drawn by `library::tile`.
+        _ => {}
     }
 }
 
@@ -258,7 +266,7 @@ pub fn draw_tile(
 
 /// Paints the card shell faded and slid by its intro stage. Returns a painter
 /// carrying the same fade, and the card's final rect, or None while hidden.
-fn card(p: &Painter, r: Rect, fill: Color32, st: Stage) -> Option<(Painter, Rect)> {
+pub(crate) fn card(p: &Painter, r: Rect, fill: Color32, st: Stage) -> Option<(Painter, Rect)> {
     if st.shown <= 0.0 {
         return None;
     }
@@ -275,7 +283,7 @@ fn card(p: &Painter, r: Rect, fill: Color32, st: Stage) -> Option<(Painter, Rect
 }
 
 /// Header icon followed by a small-caps title. Returns the title's right edge.
-fn header(p: &Painter, at: Pos2, icon: &Icon, primary: Color32, secondary: Color32, st: Stage, title: &str) -> f32 {
+pub(crate) fn header(p: &Painter, at: Pos2, icon: &Icon, primary: Color32, secondary: Color32, st: Stage, title: &str) -> f32 {
     icons::draw(p, icon, at, ICON_PX, primary, secondary, st.icon_age);
     let tx = at.x + icons::size(ICON_PX) + 6.0;
     let g = p.text(pos2(tx, at.y + icons::size(ICON_PX) / 2.0), Align2::LEFT_CENTER, title, bold(10.0), TEXT_2);
@@ -384,7 +392,7 @@ fn gauge_card(
 
 /// One ring with its icon and captions, laid out in `r` (a gauge-sized column).
 #[allow(clippy::too_many_arguments)]
-fn gauge(p: &Painter, r: Rect, st: Stage, icon: &Icon, label: &str, frac: f32, detail: &str, color: Color32, ready: bool) {
+pub(crate) fn gauge(p: &Painter, r: Rect, st: Stage, icon: &Icon, label: &str, frac: f32, detail: &str, color: Color32, ready: bool) {
     let frac = frac.clamp(0.0, 1.0);
     let color = if frac > 0.9 { RED } else { color };
     let c = pos2(r.center().x, r.top() + 56.0);
@@ -561,7 +569,7 @@ fn pixel_card(p: &Painter, card_rect: Rect, gallery: &Gallery, input: &PixelInpu
 
 // ---- drawing helpers --------------------------------------------------------
 
-fn arc(p: &Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
+pub(crate) fn arc(p: &Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
     if sweep <= 0.001 {
         return;
     }
@@ -578,7 +586,7 @@ fn arc(p: &Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: Stroke
     p.add(Shape::line(pts, stroke));
 }
 
-fn sparkline(p: &Painter, area: Rect, data: &VecDeque<f32>, color: Color32, fill: bool) {
+pub(crate) fn sparkline(p: &Painter, area: Rect, data: &VecDeque<f32>, color: Color32, fill: bool) {
     if data.len() < 2 {
         return;
     }
@@ -609,17 +617,17 @@ fn sparkline(p: &Painter, area: Rect, data: &VecDeque<f32>, color: Color32, fill
 }
 
 /// Opaque colour mixed toward the card background (avoids alpha overdraw seams).
-fn dim(c: Color32, t: f32) -> Color32 {
+pub(crate) fn dim(c: Color32, t: f32) -> Color32 {
     lerp(CARD, c, t)
 }
 
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
 /// 0 = cool blue → teal → green → yellow → orange → 1 = hot red.
-fn heat(t: f32) -> Color32 {
+pub(crate) fn heat(t: f32) -> Color32 {
     const STOPS: [(f32, Color32); 6] =
         [(0.0, BLUE), (0.2, TEAL), (0.4, GREEN), (0.6, YELLOW), (0.8, ORANGE), (1.0, RED)];
     let t = t.clamp(0.0, 1.0);
@@ -634,7 +642,7 @@ fn heat(t: f32) -> Color32 {
 
 // ---- formatting -------------------------------------------------------------
 
-fn gb(bytes: u64) -> String {
+pub(crate) fn gb(bytes: u64) -> String {
     let g = bytes as f64 / 1024f64.powi(3);
     if g >= 100.0 {
         format!("{g:.0}G")

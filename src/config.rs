@@ -23,10 +23,21 @@ pub enum Section {
     Telemetry,
     Thermal,
     PixelArt,
+    // ---- library ----
+    ClockAnalog,
+    ClockFlip,
+    CalendarDay,
+    CalendarWeek,
+    Toss,
+    Photo,
+    Todo,
+    Notes,
+    Gpu,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    /// The original bento set (what a fresh install shows).
+    pub const BENTO: [Section; 6] = [
         Section::Clock,
         Section::Calendar,
         Section::Usage,
@@ -35,10 +46,54 @@ impl Section {
         Section::PixelArt,
     ];
 
+    /// Everything that can be added, grouped for menus and the library.
+    pub const LIBRARY: [(&'static str, &'static [Section]); 5] = [
+        ("Clocks", &[Section::Clock, Section::ClockAnalog, Section::ClockFlip]),
+        ("Calendars", &[Section::Calendar, Section::CalendarDay, Section::CalendarWeek]),
+        ("System", &[Section::Usage, Section::Telemetry, Section::Thermal, Section::Gpu]),
+        ("Productivity", &[Section::Todo, Section::Notes]),
+        ("Fun & photos", &[Section::PixelArt, Section::Photo, Section::Toss]),
+    ];
+
+    /// Whether this component can be used on this PC (the GPU monitor needs a GPU).
+    pub fn available(self) -> bool {
+        self != Section::Gpu || crate::gpu::available()
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Section::Clock => "Digital time with a ticking edge dial",
+            Section::ClockAnalog => "Round clock face with hour, minute and second hands",
+            Section::ClockFlip => "Big flip-card hours and minutes",
+            Section::Calendar => "The whole month with today circled",
+            Section::CalendarDay => "Tear-off page: today's date, big",
+            Section::CalendarWeek => "This week at a glance, with the week number",
+            Section::Usage => "CPU, memory and disk rings",
+            Section::Telemetry => "Network speed, uptime, processes, 60 s history",
+            Section::Thermal => "CPU temperature, per-core heat, heat timeline",
+            Section::Gpu => "GPU load, video memory and temperature",
+            Section::Todo => "A checklist you type straight into",
+            Section::Notes => "A sticky note you type straight into",
+            Section::PixelArt => "Animated pixel art, one at a time",
+            Section::Photo => "Keeps a photo of your choice on the desktop",
+            Section::Toss => "Flip a coin or roll a die",
+            Section::Cpu | Section::Memory | Section::Disk => "",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Section::Clock => "Clock",
-            Section::Calendar => "Calendar",
+            Section::Calendar => "Calendar (month)",
+            Section::ClockAnalog => "Analog clock",
+            Section::ClockFlip => "Flip clock",
+            Section::CalendarDay => "Calendar (day)",
+            Section::CalendarWeek => "Calendar (week)",
+            Section::Toss => "Coin & dice",
+            Section::Photo => "Photo frame",
+            Section::Todo => "To-do list",
+            Section::Notes => "Notes",
+            Section::Gpu => "GPU monitor",
             Section::Usage => "CPU · Memory · Disk",
             Section::Cpu => "CPU",
             Section::Memory => "Memory",
@@ -62,6 +117,28 @@ pub struct Tile {
     /// Window top-left in physical pixels; None = place automatically.
     #[serde(default)]
     pub pos: Option<(i32, i32)>,
+    /// What the user put in it (notes, to-dos, photo…). Owned by the widget.
+    #[serde(default)]
+    pub data: TileData,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TileData {
+    /// Photo frame: the picture's path.
+    pub image: Option<String>,
+    /// Notes text.
+    pub text: String,
+    pub todos: Vec<Todo>,
+    /// Coin & dice: dice mode instead of the coin.
+    pub dice: bool,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Todo {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
 }
 
 fn yes() -> bool {
@@ -117,10 +194,10 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        let tiles = Section::ALL
+        let tiles = Section::BENTO
             .iter()
             .enumerate()
-            .map(|(i, &section)| Tile { id: i as u32 + 1, section, visible: true, scale: 0.8, pos: None })
+            .map(|(i, &section)| Tile { id: i as u32 + 1, section, visible: true, scale: 0.8, pos: None, data: TileData::default() })
             .collect();
         Self { tiles, look: Look::default() }
     }
@@ -133,7 +210,7 @@ impl Layout {
 
     pub fn add(&mut self, section: Section, scale: f32) -> u32 {
         let id = self.next_id();
-        self.tiles.push(Tile { id, section, visible: true, scale, pos: None });
+        self.tiles.push(Tile { id, section, visible: true, scale, pos: None, data: TileData::default() });
         id
     }
 
@@ -241,7 +318,7 @@ mod tests {
         l.tiles.retain(|t| t.section != Section::Usage);
         let at = l.tiles.len();
         for (i, s) in [Section::Cpu, Section::Memory, Section::Disk].into_iter().enumerate() {
-            l.tiles.push(Tile { id: 50 + i as u32, section: s, visible: true, scale: 0.9, pos: Some((10 * i as i32, 0)) });
+            l.tiles.push(Tile { id: 50 + i as u32, section: s, visible: true, scale: 0.9, pos: Some((10 * i as i32, 0)), data: TileData::default() });
         }
         l.normalize();
         let usage: Vec<&Tile> = l.tiles.iter().filter(|t| t.section == Section::Usage).collect();

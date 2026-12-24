@@ -8,6 +8,7 @@ mod gpu;
 mod gallery;
 mod icons;
 mod install;
+mod library;
 mod metrics;
 mod pixelart;
 mod platform;

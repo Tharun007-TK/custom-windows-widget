@@ -5,8 +5,11 @@
 //! screen and lays text out at the scaled font size. Text stays sharp at any
 //! size, unlike scaling the finished shapes.
 
+use std::sync::Arc;
+
 use eframe::egui::{
-    emath::TSTransform, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    emath::TSTransform, epaint::RectShape, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Shape,
+    Stroke, StrokeKind, TextureId,
 };
 
 #[derive(Clone)]
@@ -83,6 +86,28 @@ impl Canvas {
         let font = FontId::new(font.size * self.t.scaling, font.family);
         let r = self.inner.text(self.pt(pos), anchor, text, font, color);
         self.t.inverse().mul_rect(r)
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.t.scaling
+    }
+
+    /// Lays out (wrapped) text at the scaled size. Galley coordinates are screen
+    /// points; divide by `scale()` for design units.
+    pub fn layout(&self, text: String, font: FontId, color: Color32, wrap_width: f32) -> Arc<Galley> {
+        let font = FontId::new(font.size * self.t.scaling, font.family);
+        self.inner.layout(text, font, color, wrap_width * self.t.scaling)
+    }
+
+    /// Draws a galley from `layout` with its top-left at `pos` (design coordinates).
+    pub fn galley(&self, pos: Pos2, galley: Arc<Galley>, color: Color32) {
+        self.inner.galley(self.pt(pos), galley, color);
+    }
+
+    /// A texture filling `r` (uv picks the part of the texture), with rounded corners.
+    pub fn image(&self, tex: TextureId, r: Rect, uv: Rect, radius: impl Into<CornerRadius>) {
+        let shape = RectShape::filled(self.rect(r), self.radius(radius), Color32::WHITE).with_texture(tex, uv);
+        self.inner.add(shape);
     }
 
     /// Paths and meshes (no text) in design coordinates.
