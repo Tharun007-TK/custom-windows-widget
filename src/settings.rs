@@ -180,9 +180,9 @@ impl Import {
         let mut imp = Self {
             source: img,
             name,
-            cells: 32,
+            cells: 72,
             remove_bg: true,
-            orientation: pixelart::Orientation::Original,
+            orientation: pixelart::Orientation::Board,
             fit: pixelart::Fit::Rotate,
             art: None,
         };
@@ -648,12 +648,12 @@ impl SettingsApp {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Detail");
-                            rebuild |= ui.add(egui::Slider::new(&mut imp.cells, 8..=48).suffix(" px")).changed();
+                            rebuild |= ui.add(egui::Slider::new(&mut imp.cells, 8..=96).suffix(" px")).changed();
                         });
                         ui.horizontal(|ui| {
                             use pixelart::Orientation as O;
                             ui.label("Shape");
-                            for (o, label) in [(O::Original, "Original"), (O::Landscape, "Landscape"), (O::Portrait, "Portrait"), (O::Square, "Square")] {
+                            for (o, label) in [(O::Board, "Fill the board"), (O::Original, "Original"), (O::Landscape, "Landscape"), (O::Portrait, "Portrait"), (O::Square, "Square")] {
                                 rebuild |= ui.selectable_value(&mut imp.orientation, o, label).changed();
                             }
                         });

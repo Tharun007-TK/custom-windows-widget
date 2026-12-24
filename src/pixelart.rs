@@ -323,6 +323,8 @@ pub fn open_oriented(p: &Path) -> image::ImageResult<image::RgbaImage> {
 /// Landscape / portrait choice for uploaded images.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Orientation {
+    /// Wide, the shape of the pixel-art tile's board, so the art fills all of it.
+    Board,
     /// As the picture is.
     Original,
     Landscape,
@@ -341,17 +343,31 @@ pub enum Fit {
 
 /// Rotates or crops `img` to the chosen orientation.
 pub fn orient(img: &image::RgbaImage, o: Orientation, fit: Fit) -> image::RgbaImage {
-    let (w, h) = img.dimensions();
+    if o == Orientation::Board {
+        // Turn a tall picture first if asked, then keep the middle at the board's shape.
+        let img = if fit == Fit::Rotate && img.height() > img.width() { image::imageops::rotate90(img) } else { img.clone() };
+        return crop_to(&img, BOARD_RATIO);
+    }
     let ratio = match o {
-        Orientation::Original => return img.clone(),
+        Orientation::Board | Orientation::Original => return img.clone(),
         Orientation::Landscape => 1.5,
         Orientation::Portrait => 1.0 / 1.5,
         Orientation::Square => 1.0,
     };
     if fit == Fit::Rotate && o != Orientation::Square {
+        let (w, h) = img.dimensions();
         let wrong = (o == Orientation::Landscape && h > w) || (o == Orientation::Portrait && w > h);
         return if wrong { image::imageops::rotate90(img) } else { img.clone() };
     }
+    crop_to(img, ratio)
+}
+
+/// Width ÷ height of the pixel-art tile's board (see `ui::pixel_stage`).
+pub const BOARD_RATIO: f32 = 328.0 / 104.0;
+
+/// Keeps the middle of `img` at the given width ÷ height.
+fn crop_to(img: &image::RgbaImage, ratio: f32) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
     let (cw, ch) = if (w as f32 / h as f32) > ratio {
         (((h as f32) * ratio).round() as u32, h)
     } else {
@@ -457,6 +473,9 @@ mod tests {
         assert_eq!(orient(&tall, Orientation::Landscape, Fit::Crop).dimensions(), (20, 13));
         assert_eq!(orient(&tall, Orientation::Square, Fit::Crop).dimensions(), (20, 20));
         assert_eq!(orient(&tall, Orientation::Original, Fit::Crop).dimensions(), (20, 40));
+        // Board: turned to 40×20, then the middle kept at ~3.15:1.
+        assert_eq!(orient(&tall, Orientation::Board, Fit::Rotate).dimensions(), (40, 13));
+        assert_eq!(orient(&tall, Orientation::Board, Fit::Crop).dimensions(), (20, 6));
     }
 
     #[test]

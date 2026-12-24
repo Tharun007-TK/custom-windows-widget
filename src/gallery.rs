@@ -265,7 +265,18 @@ impl Gallery {
     pub fn paint(&self, p: &Painter, stage: Rect, now: f64, hover: Option<Pos2>, hover_k: f32) {
         let Some(art) = self.art(self.current) else { return };
         let (cols, rows) = (art.w.max(1) as f32, art.h.max(1) as f32);
-        let s = (stage.width() / cols).min(stage.height() / rows).floor().max(1.0);
+        // Pictures (no see-through pixels) cover the whole board, cropping the
+        // overflow; sprites on a transparent background fit inside it.
+        let picture = art.pixels.len() * 100 >= art.w * art.h * 97;
+        let (fx, fy) = (stage.width() / cols, stage.height() / rows);
+        let s = if picture { fx.max(fy) } else { fx.min(fy) }.max(0.5);
+        let clipped;
+        let p = if picture {
+            clipped = p.with_clip_rect(stage);
+            &clipped
+        } else {
+            p
+        };
         let size = vec2(cols * s, rows * s);
         let origin = stage.center() - size / 2.0;
         let c = stage.center();
