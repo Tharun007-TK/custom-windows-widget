@@ -7,29 +7,69 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shape,
-    Stroke, StrokeKind,
+    self, pos2, vec2, Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, Shape, Stroke,
+    StrokeKind, Vec2,
 };
 
+use crate::canvas::Canvas as Painter;
+use crate::config::{Look, Section};
 use crate::gallery::Gallery;
 use crate::icons::{self, Icon};
 use crate::metrics::{temp_to_heat, Snapshot, HISTORY};
 
 // ---- layout -----------------------------------------------------------------
 
-const PAD: f32 = 8.0; // window edge to cards (leaves room for the shadow)
-const GAP: f32 = 10.0; // between cards
+/// Transparent margin around each card inside its window (room for the shadow).
+/// Two tiles whose windows touch show a 10-point gap between their cards.
+pub const PAD: f32 = 5.0;
+const GAP: f32 = 10.0;
 const RADIUS: f32 = 22.0;
 
-const ROW_TOP: f32 = 164.0; // clock + calendar
-const ROW_GAUGES: f32 = 130.0;
-const ROW_TELEMETRY: f32 = 128.0;
-const ROW_THERMAL: f32 = 92.0;
-const ROW_PIXEL: f32 = 150.0;
+/// A card's design size in points (at scale 1.0).
+pub fn card_size(s: Section) -> Vec2 {
+    // Full-width cards match the original bento: 356 wide; halves and thirds
+    // fit side by side with a 10-point gap.
+    const FULL: f32 = 356.0;
+    match s {
+        Section::Clock | Section::Calendar => vec2((FULL - GAP) / 2.0, 164.0),
+        Section::Cpu | Section::Memory | Section::Disk => vec2((FULL - GAP * 2.0) / 3.0, 130.0),
+        Section::Telemetry => vec2(FULL, 128.0),
+        Section::Thermal => vec2(FULL, 92.0),
+        Section::PixelArt => vec2(FULL, 150.0),
+    }
+}
 
-pub const WIDTH: f32 = 372.0;
-pub const HEIGHT: f32 =
-    PAD * 2.0 + ROW_TOP + ROW_GAUGES + ROW_TELEMETRY + ROW_THERMAL + ROW_PIXEL + GAP * 4.0;
+/// A tile window's design size: the card plus its margin.
+pub fn window_size(s: Section) -> Vec2 {
+    card_size(s) + vec2(PAD * 2.0, PAD * 2.0)
+}
+
+/// The card's rect inside its tile window, in design coordinates.
+pub fn card_rect(s: Section) -> Rect {
+    Rect::from_min_size(pos2(PAD, PAD), card_size(s))
+}
+
+/// Look-and-feel options taken from the settings.
+#[derive(Clone, Copy)]
+pub struct Style {
+    /// Dark card fill, including the chosen opacity.
+    pub card: Color32,
+    pub clock_light: bool,
+    pub clock_24h: bool,
+    pub fahrenheit: bool,
+}
+
+impl Style {
+    pub fn from_look(look: &Look) -> Self {
+        let a = (look.card_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self {
+            card: Color32::from_rgba_unmultiplied(CARD.r(), CARD.g(), CARD.b(), a),
+            clock_light: look.clock_light,
+            clock_24h: look.clock_24h,
+            fahrenheit: look.fahrenheit,
+        }
+    }
+}
 
 /// Points per icon pixel in card headers.
 const ICON_PX: f32 = 1.6;
@@ -41,9 +81,12 @@ const CARD_STAGGER: f32 = 0.08;
 const CARD_DUR: f32 = 0.5;
 const ICON_START: f32 = 0.85;
 const ICON_STAGGER: f32 = 0.32;
-const CARD_COUNT: usize = 8;
-pub const INTRO_LENGTH: f32 =
-    ICON_START + ICON_STAGGER * (CARD_COUNT - 1) as f32 + icons::BUILD + icons::POP + 0.05;
+/// Seconds the intro runs for a layout with `cards` cards.
+pub fn intro_length(cards: usize) -> f32 {
+    ICON_START + ICON_STAGGER * cards.saturating_sub(1) as f32 + icons::BUILD + icons::POP + 0.05
+}
+
+
 
 // ---- palette (Apple system colours, dark appearance) -----------------------
 
@@ -120,13 +163,6 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 // ---- entry point ------------------------------------------------------------
 
-/// Values that glide between samples instead of jumping once a second.
-pub struct Smoothed {
-    pub cpu: f32,
-    pub mem: f32,
-    pub disk: f32,
-}
-
 /// One card's place in the intro: how far it has slid in (0..1), and how long
 /// its pixel icon has been building.
 #[derive(Clone, Copy)]
@@ -155,88 +191,65 @@ pub struct PixelInput {
     pub hovered: bool,
 }
 
-fn pixel_card_rect(full: Rect) -> Rect {
-    let inner = full.shrink(PAD);
-    let top = inner.top() + ROW_TOP + ROW_GAUGES + ROW_TELEMETRY + ROW_THERMAL + GAP * 4.0;
-    Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), ROW_PIXEL))
+/// The area of the pixel-art card (given its card rect) where art is drawn and the mouse interacts.
+pub fn pixel_stage(card: Rect) -> Rect {
+    Rect::from_min_max(pos2(card.left() + 14.0, card.top() + 34.0), pos2(card.right() - 14.0, card.bottom() - 12.0))
 }
 
-/// The area of the pixel-art card where art is drawn and the mouse interacts.
-pub fn pixel_stage(full: Rect) -> Rect {
-    let r = pixel_card_rect(full);
-    Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 34.0), pos2(r.right() - 14.0, r.bottom() - 12.0))
-}
-
-pub fn draw(
+/// Draws one tile's card. `index` is the tile's place in the intro sequence.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tile(
     p: &Painter,
-    full: Rect,
+    section: Section,
     s: &Snapshot,
     now: DateTime<Local>,
     intro_t: f32,
-    v: &Smoothed,
-    gallery: &Gallery,
+    index: usize,
+    gallery: Option<&Gallery>,
     input: &PixelInput,
+    style: &Style,
 ) {
-    let inner = full.shrink(PAD);
-    let half = (inner.width() - GAP) / 2.0;
-    let third = (inner.width() - GAP * 2.0) / 3.0;
-    let stage = |i| Stage::new(intro_t, i);
-
-    let mut y = inner.top();
-    clock_card(p, Rect::from_min_size(pos2(inner.left(), y), vec2(half, ROW_TOP)), now, stage(0));
-    calendar_card(
-        p,
-        Rect::from_min_size(pos2(inner.left() + half + GAP, y), vec2(half, ROW_TOP)),
-        now,
-        stage(1),
-    );
-
-    y += ROW_TOP + GAP;
-    let gauge_rect =
-        |i: f32| Rect::from_min_size(pos2(inner.left() + i * (third + GAP), y), vec2(third, ROW_GAUGES));
-
-    let ghz = if s.cpu_mhz > 0 { format!("{:.2} GHz", s.cpu_mhz as f32 / 1000.0) } else { "—".into() };
-    gauge_card(p, gauge_rect(0.0), stage(2), &icons::CPU, "CPU", v.cpu, &ghz, GREEN, s.ready);
-    gauge_card(
-        p,
-        gauge_rect(1.0),
-        stage(3),
-        &icons::RAM,
-        "MEMORY",
-        v.mem,
-        &format!("{} / {}", gb(s.mem_used), gb(s.mem_total)),
-        BLUE,
-        s.ready,
-    );
-    gauge_card(
-        p,
-        gauge_rect(2.0),
-        stage(4),
-        &icons::DISK,
-        &format!("DISK {}", s.disk_label),
-        v.disk,
-        &format!("{} / {}", gb(s.disk_used), gb(s.disk_total)),
-        ORANGE,
-        s.ready && s.disk_total > 0,
-    );
-
-    y += ROW_GAUGES + GAP;
-    telemetry_card(
-        p,
-        Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), ROW_TELEMETRY)),
-        s,
-        stage(5),
-    );
-
-    y += ROW_TELEMETRY + GAP;
-    thermal_card(
-        p,
-        Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), ROW_THERMAL)),
-        s,
-        stage(6),
-    );
-
-    pixel_card(p, full, gallery, input, stage(7));
+    let r = card_rect(section);
+    let st = Stage::new(intro_t, index);
+    match section {
+        Section::Clock => clock_card(p, r, now, st, style),
+        Section::Calendar => calendar_card(p, r, now, st, style),
+        Section::Cpu => {
+            let ghz = if s.cpu_mhz > 0 { format!("{:.2} GHz", s.cpu_mhz as f32 / 1000.0) } else { "—".into() };
+            gauge_card(p, r, st, &icons::CPU, "CPU", s.cpu / 100.0, &ghz, GREEN, s.ready, style);
+        }
+        Section::Memory => gauge_card(
+            p,
+            r,
+            st,
+            &icons::RAM,
+            "MEMORY",
+            s.mem_frac(),
+            &format!("{} / {}", gb(s.mem_used), gb(s.mem_total)),
+            BLUE,
+            s.ready,
+            style,
+        ),
+        Section::Disk => gauge_card(
+            p,
+            r,
+            st,
+            &icons::DISK,
+            &format!("DISK {}", s.disk_label),
+            s.disk_frac(),
+            &format!("{} / {}", gb(s.disk_used), gb(s.disk_total)),
+            ORANGE,
+            s.ready && s.disk_total > 0,
+            style,
+        ),
+        Section::Telemetry => telemetry_card(p, r, s, st, style),
+        Section::Thermal => thermal_card(p, r, s, st, style),
+        Section::PixelArt => {
+            if let Some(g) = gallery {
+                pixel_card(p, r, g, input, st, style);
+            }
+        }
+    }
 }
 
 // ---- cards ------------------------------------------------------------------
@@ -267,8 +280,15 @@ fn header(p: &Painter, at: Pos2, icon: &Icon, primary: Color32, secondary: Color
     g.right()
 }
 
-fn clock_card(p: &Painter, r: Rect, now: DateTime<Local>, st: Stage) {
-    let Some((p, r)) = card(p, r, CARD_LIGHT, st) else { return };
+fn clock_card(p: &Painter, r: Rect, now: DateTime<Local>, st: Stage, style: &Style) {
+    let light = style.clock_light;
+    let fill = if light { CARD_LIGHT } else { style.card };
+    let Some((p, r)) = card(p, r, fill, st) else { return };
+    let (ink, major_tick, minor_tick, faint) = if light {
+        (Color32::from_gray(10), Color32::from_gray(30), Color32::from_gray(175), Color32::from_gray(120))
+    } else {
+        (TEXT, Color32::from_gray(220), Color32::from_gray(90), TEXT_2)
+    };
     let c = r.center();
 
     // 60 ticks running around the card edge; the current second is lit orange.
@@ -285,29 +305,24 @@ fn clock_card(p: &Painter, r: Rect, now: DateTime<Local>, st: Stage) {
         let (w, col) = if i == sec {
             (2.2, ORANGE)
         } else if major {
-            (2.0, Color32::from_gray(30))
+            (2.0, major_tick)
         } else {
-            (1.1_f32, Color32::from_gray(175))
+            (1.1_f32, minor_tick)
         };
         p.line_segment([outer - dir * len, outer], Stroke::new(w, col));
     }
 
     let icon_w = icons::size(ICON_PX);
-    icons::draw(&p, &icons::CLOCK, pos2(c.x - icon_w / 2.0, r.top() + 27.0), ICON_PX, Color32::from_gray(30), ORANGE, st.icon_age);
+    icons::draw(&p, &icons::CLOCK, pos2(c.x - icon_w / 2.0, r.top() + 27.0), ICON_PX, major_tick, ORANGE, st.icon_age);
 
-    let time = now.format("%-I:%M").to_string();
-    p.text(c + vec2(0.0, 2.0), Align2::CENTER_CENTER, time, heavy(44.0), Color32::from_gray(10));
-    p.text(
-        c + vec2(0.0, 36.0),
-        Align2::CENTER_CENTER,
-        now.format("%p").to_string(),
-        bold(12.0),
-        Color32::from_gray(120),
-    );
+    let time = now.format(if style.clock_24h { "%H:%M" } else { "%-I:%M" }).to_string();
+    p.text(c + vec2(0.0, 2.0), Align2::CENTER_CENTER, time, heavy(44.0), ink);
+    let sub = if style.clock_24h { now.format("%a").to_string().to_uppercase() } else { now.format("%p").to_string() };
+    p.text(c + vec2(0.0, 36.0), Align2::CENTER_CENTER, sub, bold(12.0), faint);
 }
 
-fn calendar_card(p: &Painter, r: Rect, now: DateTime<Local>, st: Stage) {
-    let Some((p, r)) = card(p, r, CARD, st) else { return };
+fn calendar_card(p: &Painter, r: Rect, now: DateTime<Local>, st: Stage, style: &Style) {
+    let Some((p, r)) = card(p, r, style.card, st) else { return };
     let x0 = r.left() + 14.0;
     let top = r.top() + 13.0;
 
@@ -359,8 +374,9 @@ fn gauge_card(
     detail: &str,
     color: Color32,
     ready: bool,
+    style: &Style,
 ) {
-    let Some((p, r)) = card(p, r, CARD, st) else { return };
+    let Some((p, r)) = card(p, r, style.card, st) else { return };
     let frac = frac.clamp(0.0, 1.0);
     let color = if frac > 0.9 { RED } else { color };
     let c = pos2(r.center().x, r.top() + 56.0);
@@ -381,8 +397,8 @@ fn gauge_card(
     p.text(pos2(c.x, r.top() + 116.0), Align2::CENTER_CENTER, detail, regular(10.0), TEXT_3);
 }
 
-fn telemetry_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage) {
-    let Some((p, r)) = card(p, r, CARD, st) else { return };
+fn telemetry_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage, style: &Style) {
+    let Some((p, r)) = card(p, r, style.card, st) else { return };
     let x0 = r.left() + 14.0;
     let top = r.top() + 12.0;
 
@@ -420,8 +436,8 @@ fn telemetry_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage) {
     sparkline(&p, area, &s.cpu_hist, GREEN, true);
 }
 
-fn thermal_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage) {
-    let Some((p, r)) = card(p, r, CARD, st) else { return };
+fn thermal_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage, style: &Style) {
+    let Some((p, r)) = card(p, r, style.card, st) else { return };
     let x0 = r.left() + 14.0;
     let x1 = r.right() - 14.0;
     let top = r.top() + 11.0;
@@ -432,7 +448,8 @@ fn thermal_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage) {
     let mid = top + icons::size(ICON_PX) / 2.0;
     match s.temp_c {
         Some(t) => {
-            p.text(pos2(x1, mid), Align2::RIGHT_CENTER, format!("{t:.0}°C"), bold(15.0), heat(temp_to_heat(t)));
+            let shown = if style.fahrenheit { format!("{:.0}°F", t * 9.0 / 5.0 + 32.0) } else { format!("{t:.0}°C") };
+            p.text(pos2(x1, mid), Align2::RIGHT_CENTER, shown, bold(15.0), heat(temp_to_heat(t)));
         }
         None => {
             p.text(pos2(x1, mid), Align2::RIGHT_CENTER, &s.temp_note, regular(9.5), TEXT_3);
@@ -455,17 +472,20 @@ fn thermal_card(p: &Painter, r: Rect, s: &Snapshot, st: Stage) {
     p.rect_filled(row2, 5.0, Color32::from_white_alpha(8));
     let bw = row2.width() / HISTORY as f32;
     let start = HISTORY - s.heat_hist.len();
+    let n = s.heat_hist.len();
     for (i, v) in s.heat_hist.iter().enumerate() {
         let x = row2.left() + (start + i) as f32 * bw;
-        let bar = Rect::from_min_max(pos2(x, row2.top()), pos2(x + bw + 0.5, row2.bottom()));
-        p.rect_filled(bar, 0.0, heat(*v));
+        let bar = Rect::from_min_max(pos2(x, row2.top()), pos2((x + bw + 0.5).min(row2.right()), row2.bottom()));
+        // Only the strip's outer ends are rounded.
+        let left = if start + i == 0 { 5 } else { 0 };
+        let right = if i + 1 == n { 5 } else { 0 };
+        let radius = egui::CornerRadius { nw: left, sw: left, ne: right, se: right };
+        p.rect_filled(bar, radius, heat(*v));
     }
-    // Re-round the strip ends by painting card-coloured corners back over them.
-    p.rect_stroke(row2.expand(2.0), 7.0, Stroke::new(4.0_f32, CARD), StrokeKind::Inside);
 }
 
-fn pixel_card(p: &Painter, full: Rect, gallery: &Gallery, input: &PixelInput, st: Stage) {
-    let Some((p, r)) = card(p, pixel_card_rect(full), CARD, st) else { return };
+fn pixel_card(p: &Painter, card_rect: Rect, gallery: &Gallery, input: &PixelInput, st: Stage, style: &Style) {
+    let Some((p, r)) = card(p, card_rect, style.card, st) else { return };
     let x0 = r.left() + 14.0;
     let x1 = r.right() - 14.0;
     let top = r.top() + 11.0;
@@ -477,7 +497,7 @@ fn pixel_card(p: &Painter, full: Rect, gallery: &Gallery, input: &PixelInput, st
     p.text(pos2(g.left() - 6.0, mid), Align2::RIGHT_CENTER, name, bold(10.0), TEXT_2);
 
     // Stage: faint dot grid like a pixel canvas, then the art, clipped to the card.
-    let stage = pixel_stage(full).translate(r.min - pixel_card_rect(full).min);
+    let stage = pixel_stage(r);
     let art_p = p.with_clip_rect(r.shrink(3.0));
     let grid = Color32::from_white_alpha(if input.hovered { 16 } else { 9 });
     let mut gy = stage.top() + 4.0;

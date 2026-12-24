@@ -1,7 +1,9 @@
 //! 9×9 pixel-art icons and the "build pixel by pixel" animation.
 //! `#` = primary colour, `o` = secondary colour, `.` = empty.
 
-use eframe::egui::{vec2, Color32, Painter, Pos2, Rect};
+use eframe::egui::{vec2, Color32, Pos2, Rect};
+
+use crate::canvas::Canvas as Painter;
 
 pub type Icon = [&'static str; 9];
 
@@ -177,4 +179,21 @@ pub fn app_icon_rgba(scale: usize) -> (Vec<u8>, u32) {
         }
     }
     (out, side as u32)
+}
+
+/// Paints the app icon (CPU chip on a dark rounded tile) into `rect`.
+pub fn paint_app_icon(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, rect.width() * 0.22, Color32::from_rgb(28, 28, 30));
+    let px = rect.width() / 11.0;
+    for (y, row) in CPU.iter().enumerate() {
+        for (x, ch) in row.bytes().enumerate() {
+            let col = match ch {
+                b'#' => Color32::from_rgb(48, 209, 88),
+                b'o' => Color32::from_rgb(10, 132, 255),
+                _ => continue,
+            };
+            let min = rect.min + vec2((x + 1) as f32 * px, (y + 1) as f32 * px);
+            p.rect_filled(Rect::from_min_size(min, vec2(px, px)), 0.0, col);
+        }
+    }
 }

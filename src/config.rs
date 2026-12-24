@@ -1,0 +1,218 @@
+//! Layout and look, saved as %APPDATA%\MacWidget\layout.json.
+//!
+//! Every component (clock, calendar, each gauge, telemetry, thermal, pixel art)
+//! is its own tile on the desktop with its own position and size. The widget
+//! process and the Customize window both read and write this file; each picks up
+//! the other's changes within a second.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
+pub enum Section {
+    Clock,
+    Calendar,
+    Cpu,
+    Memory,
+    Disk,
+    Telemetry,
+    Thermal,
+    PixelArt,
+}
+
+impl Section {
+    pub const ALL: [Section; 8] = [
+        Section::Clock,
+        Section::Calendar,
+        Section::Cpu,
+        Section::Memory,
+        Section::Disk,
+        Section::Telemetry,
+        Section::Thermal,
+        Section::PixelArt,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Clock => "Clock",
+            Section::Calendar => "Calendar",
+            Section::Cpu => "CPU",
+            Section::Memory => "Memory",
+            Section::Disk => "Disk",
+            Section::Telemetry => "Telemetry",
+            Section::Thermal => "Thermal strip",
+            Section::PixelArt => "Pixel art",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Tile {
+    pub id: u32,
+    pub section: Section,
+    #[serde(default = "yes")]
+    pub visible: bool,
+    /// 1.0 = design size.
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    /// Window top-left in physical pixels; None = place automatically.
+    #[serde(default)]
+    pub pos: Option<(i32, i32)>,
+}
+
+fn yes() -> bool {
+    true
+}
+fn default_scale() -> f32 {
+    0.8
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Opacity of the dark cards (glass look below 1.0).
+    pub card_opacity: f32,
+    pub clock_24h: bool,
+    /// White clock face (true) or dark (false).
+    pub clock_light: bool,
+    pub fahrenheit: bool,
+    /// Play the slide-in / pixel-icon intro when the widget opens.
+    pub intro: bool,
+    /// Seconds each pixel art stays on screen.
+    pub pixel_hold_s: f32,
+    /// Include the built-in pixel art alongside your own.
+    pub builtin_art: bool,
+    /// No moving or resizing.
+    pub locked: bool,
+    /// Tiles snap to each other's edges when dropped close by.
+    pub snap: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            card_opacity: 1.0,
+            clock_24h: false,
+            clock_light: true,
+            fahrenheit: false,
+            intro: true,
+            pixel_hold_s: 8.0,
+            builtin_art: true,
+            locked: false,
+            snap: true,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub tiles: Vec<Tile>,
+    pub look: Look,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        let tiles = Section::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &section)| Tile { id: i as u32 + 1, section, visible: true, scale: 0.8, pos: None })
+            .collect();
+        Self { tiles, look: Look::default() }
+    }
+}
+
+impl Layout {
+    pub fn next_id(&self) -> u32 {
+        self.tiles.iter().map(|t| t.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn add(&mut self, section: Section, scale: f32) -> u32 {
+        let id = self.next_id();
+        self.tiles.push(Tile { id, section, visible: true, scale, pos: None });
+        id
+    }
+
+    pub fn tile(&self, id: u32) -> Option<&Tile> {
+        self.tiles.iter().find(|t| t.id == id)
+    }
+
+    pub fn tile_mut(&mut self, id: u32) -> Option<&mut Tile> {
+        self.tiles.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Repairs hand-edited files: unique ids, values in range.
+    pub fn normalize(&mut self) {
+        let mut seen = Vec::new();
+        let mut next = self.next_id();
+        for t in &mut self.tiles {
+            if seen.contains(&t.id) || t.id == 0 {
+                t.id = next;
+                next += 1;
+            }
+            seen.push(t.id);
+            t.scale = t.scale.clamp(MIN_SCALE, MAX_SCALE);
+        }
+        let l = &mut self.look;
+        l.card_opacity = l.card_opacity.clamp(0.3, 1.0);
+        l.pixel_hold_s = l.pixel_hold_s.clamp(2.0, 30.0);
+    }
+}
+
+pub const MIN_SCALE: f32 = 0.5;
+pub const MAX_SCALE: f32 = 2.0;
+
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("MacWidget")
+}
+
+pub fn path() -> PathBuf {
+    data_dir().join("layout.json")
+}
+
+pub fn modified() -> Option<SystemTime> {
+    std::fs::metadata(path()).and_then(|m| m.modified()).ok()
+}
+
+pub fn load() -> Option<Layout> {
+    let text = std::fs::read_to_string(path()).ok()?;
+    let mut l: Layout = serde_json::from_str(&text).ok()?;
+    l.normalize();
+    Some(l)
+}
+
+/// The saved layout, or the default one (carrying over v0.3's size) on first run.
+pub fn load_or_default() -> Layout {
+    load().unwrap_or_else(|| {
+        let mut l = Layout::default();
+        if let Some(scale) = v03_scale() {
+            for t in &mut l.tiles {
+                t.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+            }
+        }
+        let _ = save(&l);
+        l
+    })
+}
+
+/// v0.3 kept its size in eframe's app.ron.
+fn v03_scale() -> Option<f32> {
+    let text = std::fs::read_to_string(data_dir().join("data").join("app.ron")).ok()?;
+    let rest = &text[text.find("\"scale\"")? + 7..];
+    let start = rest.find('"')? + 1;
+    let end = start + rest[start..].find('"')?;
+    rest[start..end].parse().ok()
+}
+
+/// Writes atomically (temp file + rename) so a reader never sees half a file.
+pub fn save(l: &Layout) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir())?;
+    let tmp = data_dir().join("layout.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(l)?)?;
+    std::fs::rename(&tmp, path())
+}

@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui::Color32;
 
-/// Images are reduced to at most this many cells on their longer side.
-const MAX_CELLS: u32 = 32;
+/// Images dropped into the folder are reduced to at most this many cells on their longer side.
+pub const MAX_CELLS: u32 = 48;
 
 pub struct Art {
     pub name: String,
@@ -271,7 +271,7 @@ pub fn watch_folder(dir: PathBuf) -> Arc<Mutex<Option<Vec<Art>>>> {
     slot
 }
 
-fn image_files(dir: &Path) -> Vec<PathBuf> {
+pub fn image_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -303,11 +303,25 @@ fn load_folder(dir: &Path) -> Vec<Art> {
     image_files(dir)
         .iter()
         .filter_map(|p| {
-            let img = image::open(p).ok()?.to_rgba8();
-            let name = p.file_stem()?.to_string_lossy().to_string();
-            to_art(&img, name)
+            load_file(p)
         })
         .collect()
+}
+
+/// Loads one image file as pixel art with the default settings.
+pub fn load_file(p: &Path) -> Option<Art> {
+    let img = image::open(p).ok()?.to_rgba8();
+    let name = p.file_stem()?.to_string_lossy().to_string();
+    convert(&img, name, MAX_CELLS, true)
+}
+
+/// Pixel art as a PNG at one image pixel per art pixel (transparent background).
+pub fn to_image(art: &Art) -> image::RgbaImage {
+    let mut img = image::RgbaImage::new(art.w.max(1) as u32, art.h.max(1) as u32);
+    for &(x, y, c) in &art.pixels {
+        img.put_pixel(x as u32, y as u32, image::Rgba([c.r(), c.g(), c.b(), 255]));
+    }
+    img
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -344,20 +358,23 @@ fn block_size(img: &image::RgbaImage) -> u32 {
     g.max(1)
 }
 
-fn to_art(img: &image::RgbaImage, name: String) -> Option<Art> {
+/// Turns any image into pixel art: finds the real pixel grid of upscaled pixel
+/// art, reduces to at most `max_cells` on the longer side, and (optionally)
+/// treats a solid background colour as empty.
+pub fn convert(img: &image::RgbaImage, name: String, max_cells: u32, remove_bg: bool) -> Option<Art> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return None;
     }
     let block = block_size(img);
     let (gw, gh) = (w / block, h / block);
-    let step = (gw.max(gh) as f32 / MAX_CELLS as f32).max(1.0);
+    let step = (gw.max(gh) as f32 / max_cells.max(1) as f32).max(1.0);
     let cols = ((gw as f32 / step).round() as u32).max(1);
     let rows = ((gh as f32 / step).round() as u32).max(1);
 
     // A solid background (all four corners the same opaque colour) is treated as empty.
     let corners = [img.get_pixel(0, 0), img.get_pixel(w - 1, 0), img.get_pixel(0, h - 1), img.get_pixel(w - 1, h - 1)];
-    let bg = (corners.iter().all(|c| *c == corners[0]) && corners[0].0[3] > 200).then_some(corners[0].0);
+    let bg = (remove_bg && corners.iter().all(|c| *c == corners[0]) && corners[0].0[3] > 200).then_some(corners[0].0);
 
     let mut pixels = Vec::new();
     for cy in 0..rows {
@@ -374,4 +391,31 @@ fn to_art(img: &image::RgbaImage, name: String) -> Option<Art> {
         }
     }
     (!pixels.is_empty()).then(|| Art { name, w: cols as usize, h: rows as usize, pixels })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_round_trip() {
+        // A 4×4-cell picture scaled up 10×, on a plain white background.
+        let mut img = image::RgbaImage::from_pixel(40, 40, image::Rgba([255, 255, 255, 255]));
+        for y in 10..30 {
+            for x in 10..30 {
+                img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let art = convert(&img, "red".into(), 32, true).expect("art");
+        assert_eq!((art.w, art.h), (4, 4));
+        assert_eq!(art.pixels.len(), 4, "background removed, 2×2 red block kept");
+
+        let dir = std::env::temp_dir().join("macwidget-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("red.png");
+        to_image(&art).save(&path).unwrap();
+        let back = load_file(&path).expect("reload");
+        assert_eq!(back.pixels.len(), 4);
+        let _ = std::fs::remove_file(&path);
+    }
 }

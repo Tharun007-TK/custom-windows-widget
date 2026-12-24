@@ -7,12 +7,13 @@ use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{pos2, vec2, Color32, Pos2, Rect, Stroke, Vec2};
+
+use crate::canvas::Canvas as Painter;
 
 use crate::pixelart::{self, Art};
 
 const ENTER_S: f64 = 1.3;
-const HOLD_S: f64 = 8.0;
 const EXIT_S: f64 = 0.85;
 /// Delay before the first art, so it starts after the card has slid in.
 const FIRST_DELAY: f64 = 1.1;
@@ -113,6 +114,9 @@ pub struct Gallery {
     rng: Rng,
     burst: Option<Pos2>,
     last_enter: Option<Enter>,
+    /// Seconds each art stays before leaving.
+    hold_s: f64,
+    include_builtin: bool,
 }
 
 impl Gallery {
@@ -133,18 +137,36 @@ impl Gallery {
             rng: Rng(seed),
             burst: None,
             last_enter: None,
+            hold_s: 8.0,
+            include_builtin: true,
         };
         g.current = g.draw_from_bag();
         g.start_enter(now + FIRST_DELAY);
         g
     }
 
-    fn len(&self) -> usize {
-        self.user.len() + self.builtin.len()
+    fn builtin_len(&self) -> usize {
+        if self.include_builtin { self.builtin.len() } else { 0 }
     }
 
-    fn art(&self, i: usize) -> &Art {
-        if i < self.user.len() { &self.user[i] } else { &self.builtin[i - self.user.len()] }
+    fn len(&self) -> usize {
+        self.user.len() + self.builtin_len()
+    }
+
+    fn art(&self, i: usize) -> Option<&Art> {
+        if i < self.user.len() { self.user.get(i) } else if self.include_builtin { self.builtin.get(i - self.user.len()) } else { None }
+    }
+
+    /// Applies the widget's settings: hold time and whether built-in art is included.
+    pub fn set_options(&mut self, hold_s: f32, include_builtin: bool) {
+        self.hold_s = hold_s.max(1.0) as f64;
+        if include_builtin != self.include_builtin {
+            self.include_builtin = include_builtin;
+            self.bag.clear();
+            if self.current >= self.len() {
+                self.current = self.draw_from_bag();
+            }
+        }
     }
 
     /// Shuffled bag: every art shows once before any repeats, and the same art
@@ -184,7 +206,7 @@ impl Gallery {
             self.user = new;
             self.bag.clear();
             if self.current >= self.len() {
-                self.current = 0;
+                self.current = self.draw_from_bag();
             }
         }
         let t = now - self.phase_start;
@@ -193,7 +215,7 @@ impl Gallery {
                 self.phase = Phase::Hold;
                 self.phase_start = now;
             }
-            Phase::Hold if t >= HOLD_S => {
+            Phase::Hold if t >= self.hold_s => {
                 self.phase = Phase::Exit(EXITS[self.rng.below(EXITS.len())]);
                 self.phase_start = now;
             }
@@ -226,19 +248,22 @@ impl Gallery {
         match self.phase {
             Phase::Enter(_) if t < 0.0 => -t,
             Phase::Enter(_) | Phase::Exit(_) => ANIM_FRAME,
-            Phase::Hold => (HOLD_S - t).max(ANIM_FRAME),
+            Phase::Hold => (self.hold_s - t).max(ANIM_FRAME),
         }
     }
 
     /// (art name, entrance name) for the card header.
     pub fn caption(&self) -> (String, &'static str) {
-        let name = self.art(self.current).name.clone();
+        let Some(art) = self.art(self.current) else {
+            return ("No pixel art yet".into(), "");
+        };
+        let name = art.name.clone();
         let anim = self.last_enter.map_or("", Enter::label);
         (name, anim)
     }
 
     pub fn paint(&self, p: &Painter, stage: Rect, now: f64, hover: Option<Pos2>, hover_k: f32) {
-        let art = self.art(self.current);
+        let Some(art) = self.art(self.current) else { return };
         let (cols, rows) = (art.w.max(1) as f32, art.h.max(1) as f32);
         let s = (stage.width() / cols).min(stage.height() / rows).floor().max(1.0);
         let size = vec2(cols * s, rows * s);
@@ -248,7 +273,7 @@ impl Gallery {
 
         let dur = match self.phase {
             Phase::Enter(_) => ENTER_S,
-            Phase::Hold => HOLD_S,
+            Phase::Hold => self.hold_s,
             Phase::Exit(_) => EXIT_S,
         };
         let t = ((now - self.phase_start) / dur) as f32;
