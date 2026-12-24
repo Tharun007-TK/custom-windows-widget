@@ -2,6 +2,12 @@
 
 A macOS-style bento desktop widget for Windows, written in Rust (egui/eframe + sysinfo).
 
+<p align="center">
+  <img src="docs/screenshots/widget.png" alt="Mac Widget on the desktop: clock, calendar, CPU, memory and disk rings, telemetry, thermal strip and pixel art cards" width="360">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/pixel-art.gif" alt="Pixel art card cycling through art with dust, rain, shrink and spiral animations" width="400">
+</p>
+
 | Card | Shows |
 |---|---|
 | Clock | Time with a 60-tick edge dial; the current second is lit orange |
@@ -13,6 +19,8 @@ A macOS-style bento desktop widget for Windows, written in Rust (egui/eframe + s
 
 When it opens, the cards slide in one by one and then each card's pixel-art icon builds itself
 pixel by pixel. Right-click → **Replay animation** to see it again.
+
+![Startup animation: cards fade and slide in, then each card's pixel icon builds](docs/screenshots/intro.png)
 
 ## Run it
 
@@ -77,5 +85,6 @@ LibreHardwareMonitor itself stays installed: `winget uninstall LibreHardwareMoni
 - Pixel icons: the 9×9 grids in `src/icons.rs` (`#` main colour, `o` accent, `.` empty)
 - Built-in pixel art: `builtin()` in `src/pixelart.rs`; timings at the top of `src/gallery.rs`
 - Set the environment variable `MACWIDGET_NO_PIN=1` to turn off desktop pinning if it ever misbehaves
+- Set `MACWIDGET_ALWAYS_ANIMATE=1` to keep the pixel art animating while the widget is covered (used to record the screenshots)
 - Temperature colour range (30–95 °C): `COOL_C` / `HOT_C` in `src/metrics.rs`
 - 24-hour clock: change `"%-I:%M"` to `"%H:%M"` in `clock_card`
